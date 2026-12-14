@@ -6,7 +6,7 @@
 
 **The connection dropped. Did the money arrive?** 007X reconstructs a simulated transfer from the events a wallet recorded. This API lets you check the browser’s answer, inspect any point in the timeline and test whether an encrypted copy of the record survived delivery.
 
-**[Launch the interactive demo](https://007x-frontend.vercel.app/)** · [Try qubi](https://007x-frontend.vercel.app/#qubi) · [Open the API](https://007x-backend.vercel.app/) · [OpenAPI 3.1](https://007x-backend.vercel.app/openapi.json) · [Incident walkthrough](docs/incident.md)
+**[Launch the interactive demo](https://007x-frontend.vercel.app/)** · [Investigate an incident](https://007x-frontend.vercel.app/#incident) · [Try qubi](https://007x-frontend.vercel.app/#qubi) · [Open the API](https://007x-backend.vercel.app/) · [OpenAPI 3.1](https://007x-backend.vercel.app/openapi.json) · [Incident walkthrough](docs/incident.md)
 
 ## Try it without code
 
@@ -15,6 +15,52 @@
 3. At the finish, the browser asks this API to replay the same journal, a file containing the event history. Expand the result to see the matching fingerprint. Choose **Run qubi audit** to check that an encrypted copy opens and a changed copy fails.
 
 No wallet, credentials, API tokens or real funds are required. Every transfer is simulated. The service cannot sign or broadcast a transaction.
+
+### What happens when you reconnect?
+
+The browser saves a record of the transfer before the interruption. On reload it uses that record to continue following the original transfer. The server can check the result once the mission finishes.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor You
+    participant App as Simulator
+    participant History as Saved history
+    participant Rules as Recovery engine
+    participant API as 007X server
+    participant Q as qubi
+
+    You->>App: Start The Missing Million
+    App->>History: Save one transfer and its tracking details
+    You->>App: Kill the connection
+    App->>History: Record the interruption
+    App-->>You: Tracking paused
+
+    You->>App: Reload and reconnect
+    App->>History: Find the original transfer
+    History-->>App: Return its saved events
+    App->>Rules: What happened to this transfer?
+    alt Delivery is still pending
+        Rules-->>App: Keep checking the same transfer
+        App-->>You: Waiting for a receipt
+    else Delivery is confirmed
+        Rules-->>App: Receipt for 1,000,000 USDC on Arbitrum
+        App->>API: Replay the completed history
+        API-->>App: Return the result and its fingerprint
+        App->>App: Compare with the local result
+        App-->>You: Show the receipt and comparison
+        opt You choose Run qubi audit
+            You->>App: Check the encrypted copy
+            App->>API: Send the simulated history
+            API->>Q: Open the original and test a changed copy
+            Q-->>API: Original recovered, changed copy rejected
+            API-->>App: Return the audit summary
+            App-->>You: Show what passed
+        end
+    end
+```
+
+To investigate a different outcome, open the [incident desk](https://007x-frontend.vercel.app/#incident). Select **Second Chance** and compare steps 7 and 8. The transfer goes from retrying to delivered. The report keeps the event that explains why the retry happened.
 
 | Explore a sample directly | What the evidence shows |
 | --- | --- |
@@ -36,7 +82,7 @@ npm test
 PORT=4100 npm start
 ```
 
-In a second terminal, use curl and jq to compare a pending retry with its final outcome. Both POST routes accept the raw journal object from the browser export.
+In a second terminal, use curl and jq to compare a pending retry with its final outcome. All three POST routes accept the raw journal object from the browser export.
 
 ```sh
 API=http://127.0.0.1:4100
@@ -51,9 +97,21 @@ curl -fsS "$API/v1/qubi" -H 'Content-Type: application/json' --data-binary "$jou
 
 Expect one submission, a null receipt at step 7 and 250,000 simulated USDC on Arbitrum at completion. The two POST responses should agree on `sha256`.
 
+### Diagnose the incident and audit the report
+
+Why did the destination need a retry? Send the same journal to `POST /v1/incidents` without query parameters. To investigate an earlier point, send the journal from a replay through that event.
+
+```sh
+curl -fsS "$API/v1/incidents" -H 'Content-Type: application/json' --data-binary "$journal" |
+  jq '{requestId, diagnosis: .report.diagnosis, state: .report.decision.state,
+       metrics: .report.metrics, sha256, audit}'
+```
+
+The completed retry still points to `destination_gas` at event 7, even though event 8 shows `delivered`. The metrics use the simulated clock. The digest and qubi audit cover the compact UTF-8 serialization of `report`, including the journal, decision, receipt, diagnosis and metrics. The request ID and audit summary sit outside those bytes. Compare `sha256` with a local hash of `JSON.stringify(report)`. The journal-only digest from `/v1/inspect` covers different data.
+
 ### Follow a request through the service
 
-Follow `GET` to replay a built-in scenario or `POST` to validate a submitted journal. Both paths feed the same interpreter. The qubi audit always uses the entire validated journal. Dotted arrows mark early exits. The final logging step applies to every completed response.
+Follow `GET` to replay a built-in scenario or `POST` to validate a submitted journal. Both paths feed the same interpreter. The two audit routes share a budget and seal different records. Dotted arrows mark early exits. The final logging step applies to every completed response.
 
 ```mermaid
 flowchart TB
@@ -78,7 +136,7 @@ flowchart TB
 
     subgraph INPUT["03 · Submitted evidence"]
         direction TB
-        POST["POST /v1/inspect<br/>POST /v1/qubi"]
+        POST["POST /v1/inspect<br/>POST /v1/qubi<br/>POST /v1/incidents"]
         POST --> BODY["Uncompressed JSON<br/>64 KiB · five seconds"]
         BODY -.-> LIMIT["408 · Body timeout<br/>413 · Too large<br/>415 · Unsupported format"]
         BODY --> JSONDATA["Decode UTF-8<br/>Parse JSON"]
@@ -107,22 +165,25 @@ flowchart TB
         direction TB
         BUDGET["60 audits per rolling minute<br/>Shared per instance"]
         BUDGET -.-> BUSY["429 · Retry-After"]
-        BUDGET --> KEYS["Fresh ephemeral keys<br/>ML-DSA-65 · ML-KEM-768"]
-        KEYS --> SEAL["Sign approval, seal journal<br/>and pin batch digest"]
+        BUDGET -->|qubi| JOURNAL["Use validated journal"]
+        BUDGET -->|incidents| INCIDENT["SDK investigate<br/>Build report with cause and timings"]
+        JOURNAL --> KEYS["Fresh ephemeral keys<br/>ML-DSA-65 · ML-KEM-768"]
+        INCIDENT --> KEYS
+        KEYS --> SEAL["Sign approval, seal record<br/>and pin batch digest"]
         SEAL --> OPEN["Audit one item and recipient<br/>Recover the approved bytes"]
         OPEN --> ALTER["Change one ciphertext byte<br/>Require rejection"]
-        ALTER --> SUMMARY["200 · Audit summary<br/>Algorithms, sizes and digests"]
+        ALTER --> SUMMARY["200 · Audit and record digest<br/>Incidents also return the report"]
     end
 
     READ -->|Replay| ENGINE
     INPUT -->|Inspect| ENGINE
-    INPUT -->|Audit| AUDIT
+    INPUT -->|Journal or incident audit| AUDIT
 
     subgraph TRACE["06 · Response and observability"]
         direction TB
         FAILURE["Unexpected failure<br/>Log engine_error · return 500"]
         FINISH["Response finished<br/>Record operation, ID, status and time"]
-        FINISH --> LOG["Structured log without payloads or keys<br/>Replay adds mission, step count and state"]
+        FINISH --> LOG["Replay logs mission, steps and state<br/>Incidents also log diagnosis code<br/>No payloads or keys"]
         FAILURE --> FINISH
     end
 
@@ -134,7 +195,7 @@ flowchart TB
     classDef endpoint fill:#24233e,stroke:#9b97d3,color:#f8f6ff
     classDef success fill:#103d3c,stroke:#50c9b0,color:#e0fff7
     classDef fault fill:#482939,stroke:#dc849b,color:#fff3f7
-    class INFO,GET,POST,RUST,VALIDATE,KEYS endpoint
+    class INFO,GET,POST,RUST,VALIDATE,INCIDENT,KEYS endpoint
     class INDEX,REPORT,SUMMARY,LOG success
     class REJECT,MISSING,LIMIT,MALFORMED,INVALID,STEPERR,BUSY,FAILURE fault
 ```
@@ -145,26 +206,70 @@ The [Express handler](src/index.ts) returns errors as `{ requestId, error: { cod
 
 ### What the qubi audit verifies
 
+Both endpoints take a raw journal. Express reconstructs the evidence before choosing what to protect. The distinct inventory scopes and item IDs keep a journal audit separate from a report audit.
+
+| Endpoint | Object covered by SHA-256 and qubi | Inventory scope | Item ID |
+| --- | --- | --- | --- |
+| `POST /v1/qubi` | Reconstructed journal | `007x-simulation` | `007x-journal.json` |
+| `POST /v1/incidents` | Complete SDK incident report | `007x-incident` | `007x-incident.json` |
+
 ```mermaid
 sequenceDiagram
-    participant C as Client
+    autonumber
+    actor C as API client
     participant A as Express
-    participant Q as qubi SDK in the same process
-    C->>A: POST /v1/qubi with plaintext simulation journal
-    A->>Q: Canonical journal bytes
-    Q->>Q: Generate ephemeral owner and recipient keys
-    Q->>Q: Sign approval, seal one item and pin batch digest
-    Q->>Q: Audit coverage and open with recipient key
-    Q-->>A: Recovered bytes
-    A->>A: Require exact equality with original bytes
-    A->>Q: Change one ciphertext byte and keep original digest
-    Q-->>A: Reject modified delivery
-    A-->>C: Verification summary, algorithms, sizes and digests
+    participant S as 007X SDK
+    participant R as Rust engine
+    participant V as Audit adapter
+    participant Q as qubi SDK
+
+    C->>A: POST a simulation journal without query parameters
+    A->>S: restore the supplied JSON
+    S->>R: Evaluate the reconstructed events
+    R-->>S: Decision or invalid transition
+    S-->>A: Validated journal or error
+    alt Inconsistent simulation evidence
+        A-->>C: 422 INVALID_JOURNAL
+    else Shared audit budget exhausted
+        A-->>C: 429 RATE_LIMITED with Retry-After
+    else Valid journal and available slot
+        A->>A: Reserve one audit slot
+        alt POST /v1/incidents
+            A->>S: investigate the full journal
+            S->>R: Evaluate the transfer
+            R-->>S: Current decision
+            S-->>A: Report with cause, evidence step and timings
+            A->>V: Protect the incident report
+        else POST /v1/qubi
+            A->>V: Protect the reconstructed journal
+        end
+        V->>Q: Generate owner and recipient keys
+        Q-->>V: ML-DSA-65 and ML-KEM-768 key pairs
+        V->>Q: Sign inventory and seal compact UTF-8 JSON
+        Q-->>V: Sealed batch and expected digest
+        V->>Q: Audit coverage and open the accepted batch
+        Q-->>V: Recovered bytes
+        alt Audit coverage or original bytes differ
+            V-->>A: Raise verification error
+            A-->>C: 500 INTERNAL_ERROR with request ID
+        else Original matches byte for byte
+            V->>Q: Open a one-byte alteration with the same digest
+            alt Changed batch opens
+                Q-->>V: Unexpected acceptance
+                V-->>A: Raise verification error
+                A-->>C: 500 INTERNAL_ERROR with request ID
+            else Changed batch is rejected
+                Q-->>V: Reject the changed copy
+                V-->>A: Verification results, key types, sizes and digest
+                A-->>C: 200 SHA-256 and audit, plus report for incidents
+            end
+        end
+    end
 ```
 
-The [audit adapter](src/qubi.ts) uses the research-alpha [qubi SDK 0.1.2](https://www.npmjs.com/package/@qubi-protocol/sdk/v/0.1.2). It reports the generated key types in `algorithms.signature` (**ML-DSA-65**) and `algorithms.encapsulation` (**ML-KEM-768**). Fresh keys and sealing randomness change `acceptedDigest` across requests. The plaintext journal’s SHA-256 stays stable.
+The [audit adapter](src/qubi.ts) uses the research-alpha [qubi SDK 0.1.2](https://www.npmjs.com/package/@qubi-protocol/sdk/v/0.1.2). It checks the generated key types and reports them in `algorithms.signature` (**ML-DSA-65**) and `algorithms.encapsulation` (**ML-KEM-768**). Fresh keys and sealing randomness change `acceptedDigest` across requests. SHA-256 stays stable for identical plaintext bytes.
 
-**Scope.** This post-quantum experiment covers journal delivery within one server process. It provides no public proof, blockchain signature protection or settlement guarantee. Send synthetic data only. The application keeps no journal history and returns no keys or ciphertext. Each running instance shares 60 audit slots per rolling minute across clients. Honor `Retry-After` when the budget is exhausted.
+**Scope.** This post-quantum experiment checks journal or report delivery within one server process. It provides no public proof, blockchain signature protection or settlement guarantee. Send synthetic data only. The application keeps no journal history and returns no keys or ciphertext. Both `/v1/qubi` and `/v1/incidents` draw from the same 60 audit slots per rolling minute per instance. Honor `Retry-After` when the budget is exhausted.
 
 ### Maintain the service
 

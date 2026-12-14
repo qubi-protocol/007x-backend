@@ -10,8 +10,15 @@ const text = { type: 'string' }
 const amount = { type: 'string', pattern: '^[0-9]+$' }
 const decimal = { type: 'string', pattern: '^[0-9]+([.][0-9]+)?$' }
 const txHash = { type: 'string', pattern: '^0x[0-9a-f]{64}$' }
+const sha256 = { type: 'string', pattern: '^[0-9a-f]{64}$' }
 const scenario = strings(...scenarios.map(item => item.id))
 const context = { requestId: { type: 'string', format: 'uuid' }, mode: { const: 'simulation' } }
+const auditFields = {
+  qubiVersion: text,
+  algorithms: object({ signature: { const: 'ML-DSA-65' }, encapsulation: { const: 'ML-KEM-768' } }),
+  verified: { const: true }, tamperRejected: { const: true }, plaintextBytes: integer,
+  sealedBytes: integer, acceptedDigest: { type: 'string', pattern: '^[0-9a-f]{96}$' },
+}
 const step = {
   in: 'query', name: 'step', required: false,
   description: 'Include this many events, starting at one. Omit for all events. Cannot exceed this journal’s length.',
@@ -36,6 +43,16 @@ const journalErrors = {
   413: response('Error', 'Body exceeds 64 KiB'),
   415: response('Error', 'Unsupported media type or content encoding'),
   422: response('Error', 'Invalid simulation journal'), ...errors,
+}
+const auditErrors = {
+  ...journalErrors,
+  429: {
+    ...response('Error', 'Shared audit budget exhausted'),
+    headers: {
+      'X-Request-ID': { schema: context.requestId },
+      'Retry-After': { description: 'Seconds until an audit slot reopens', schema: integer },
+    },
+  },
 }
 
 export const openapi = {
@@ -74,18 +91,20 @@ export const openapi = {
     } },
     '/v1/qubi': { post: {
       summary: 'Seal, audit and reopen the canonical simulation journal with qubi',
-      description: 'Local research-alpha audit with fresh keys, a one-byte tamper check and no stored artifacts. Maximum 60 valid audits per minute per warm instance.',
+      description: 'Local research-alpha audit with fresh keys, a one-byte tamper check and no stored artifacts. Shares 60 audits per rolling minute per instance with /v1/incidents.',
       operationId: 'auditSimulation', requestBody,
       responses: {
         200: response('Audit', 'Round trip and tamper check passed'),
-        429: {
-          ...response('Error', 'Audit budget exhausted'),
-          headers: {
-            'X-Request-ID': { schema: context.requestId },
-            'Retry-After': { description: 'Seconds until an audit slot reopens', schema: integer },
-          },
-        },
-        ...journalErrors,
+        ...auditErrors,
+      },
+    } },
+    '/v1/incidents': { post: {
+      summary: 'Diagnose a simulated transfer and audit its complete incident report',
+      description: 'Send only the journal, without query parameters. SHA-256 and the qubi audit cover the compact UTF-8 JSON of report, including its journal, decision, receipt, diagnosis and metrics. Shares 60 audits per rolling minute per instance with /v1/qubi.',
+      operationId: 'investigateIncident', requestBody,
+      responses: {
+        200: response('Incident', 'SDK incident report with its digest and qubi audit'),
+        ...auditErrors,
       },
     } },
   },
@@ -122,15 +141,28 @@ export const openapi = {
         submissions: { const: 1 }, reason: text,
       }),
       Receipt: object({ chain: text, chainId: integer, token: text, amount: decimal, txHash }),
-      Audit: object({
-        ...context, qubiVersion: text, sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
-        algorithms: object({ signature: { const: 'ML-DSA-65' }, encapsulation: { const: 'ML-KEM-768' } }),
-        verified: { const: true }, tamperRejected: { const: true }, plaintextBytes: integer,
-        sealedBytes: integer, acceptedDigest: { type: 'string', pattern: '^[0-9a-f]{96}$' },
+      Audit: object({ ...context, sha256, ...auditFields }),
+      IncidentAudit: object(auditFields),
+      Diagnosis: object({
+        code: strings('tracking', 'connection_lost', 'destination_gas', 'bridge_expired', 'delivered', 'refunded'),
+        headline: text, detail: text, next: text,
+        evidenceStep: { type: 'integer', minimum: 1, maximum: 1024 },
+      }),
+      Metrics: object({
+        elapsedMs: integer, offlineMs: integer, lastStatusAgeMs: { oneOf: [integer, { type: 'null' }] },
+        observations: integer,
+      }),
+      IncidentReport: object({
+        version: { const: 1 }, journal: ref('Journal'), decision: ref('Decision'),
+        receipt: { oneOf: [ref('Receipt'), { type: 'null' }] },
+        diagnosis: ref('Diagnosis'), metrics: ref('Metrics'),
+      }),
+      Incident: object({
+        ...context, report: ref('IncidentReport'), sha256, audit: ref('IncidentAudit'),
       }),
       Report: object({
         ...context, scenario, eventCount: { type: 'integer', minimum: 1, maximum: 1024 }, submissions: { const: 1 },
-        decision: ref('Decision'), sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+        decision: ref('Decision'), sha256,
         receipt: { oneOf: [ref('Receipt'), { type: 'null' }] }, journal: ref('Journal'),
       }),
       Error: object({ requestId: context.requestId, error: object({ code: text, message: text }) }),

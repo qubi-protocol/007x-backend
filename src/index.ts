@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
 import {
-  createJournal, inspect, receipt, replay, restore, scenarios, type Journal,
+  createJournal, inspect, investigate, receipt, replay, restore, scenarios, type IncidentReport, type Journal,
 } from '@qubi-protocol/007x'
 import { documentation } from './index-page.js'
 import { openapi } from './openapi.js'
@@ -9,6 +9,12 @@ import { verifyWithQubi } from './qubi.js'
 
 const limit = 65_536
 const mode = 'simulation'
+const postRoutes = ['/v1/inspect', '/v1/qubi', '/v1/incidents']
+
+function postOperation(req: Request) {
+  const path = req.path.replace(/\/$/, '')
+  return postRoutes.find(route => route === path)?.slice('/v1/'.length)
+}
 
 class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -42,8 +48,8 @@ function parseJournal(body: unknown): Journal {
   }
 }
 
-function digest(journal: Journal) {
-  return createHash('sha256').update(JSON.stringify(journal)).digest('hex')
+function digest(record: Journal | IncidentReport) {
+  return createHash('sha256').update(JSON.stringify(record)).digest('hex')
 }
 
 function report(req: Request, res: Response, full: Journal) {
@@ -102,8 +108,7 @@ export function createApp(
     // Use only a fixed route template. Never log a raw request path, body or key material.
     res.once('finish', () => {
       const route: unknown = req.route?.path
-      const operation = typeof route === 'string' ? route :
-        req.path === '/v1/qubi' ? 'qubi' : req.path === '/v1/inspect' ? 'inspect' : 'other'
+      const operation = typeof route === 'string' ? route : postOperation(req) ?? 'other'
       trace(JSON.stringify({ event: 'request', requestId: res.locals.requestId,
         operation, status: res.statusCode, elapsedMs: +(performance.now() - started).toFixed(2),
         ...res.locals.outcome }))
@@ -144,7 +149,7 @@ export function createApp(
     if (!scenario) throw new ApiError(404, 'SCENARIO_NOT_FOUND', 'Choose an ID from /v1/scenarios.')
     report(req, res, replay(scenario.id))
   })
-  app.post(['/v1/inspect', '/v1/qubi'],
+  app.post(postRoutes,
     (req, res, next) => {
       if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(req.get('content-type') ?? '')) {
         throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Use Content-Type application/json and UTF-8.')
@@ -163,7 +168,9 @@ export function createApp(
     (req, res) => {
       if (res.headersSent) return
       const journal = parseJournal(req.body)
-      if (/^\/v1\/inspect\/?$/.test(req.path)) return report(req, res, journal)
+      const operation = postOperation(req)
+      if (operation === 'inspect') return report(req, res, journal)
+      // Both sealing routes draw from the same budget, after input validation.
       const now = performance.now()
       while (recentSeals.length && recentSeals[0]! <= now - 60_000) recentSeals.shift()
       if (recentSeals.length >= maxSealsPerMinute) {
@@ -171,12 +178,21 @@ export function createApp(
         throw new ApiError(429, 'RATE_LIMITED', 'Pause audit requests until Retry-After has elapsed.')
       }
       recentSeals.push(now)
+      if (operation === 'incidents') {
+        const incident = investigate(journal)
+        const audit = verifyWithQubi(incident)
+        res.locals.outcome = {
+          scenario: journal.scenario, state: incident.decision.state,
+          steps: journal.events.length, diagnosis: incident.diagnosis.code,
+        }
+        return res.json({ requestId: res.locals.requestId, mode, report: incident, sha256: digest(incident), audit })
+      }
       res.json({ requestId: res.locals.requestId, mode, sha256: digest(journal), ...verifyWithQubi(journal) })
     },
   )
 
-  app.all(['/', '/openapi.json', '/health', '/v1/scenarios', '/v1/replay/:id', '/v1/inspect', '/v1/qubi'], (req, res) => {
-    res.set('Allow', /^\/v1\/(inspect|qubi)\/?$/.test(req.path) ? 'POST, OPTIONS' : 'GET, HEAD, OPTIONS')
+  app.all(['/', '/openapi.json', '/health', '/v1/scenarios', '/v1/replay/:id', ...postRoutes], (req, res) => {
+    res.set('Allow', postOperation(req) ? 'POST, OPTIONS' : 'GET, HEAD, OPTIONS')
     throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Check the HTTP method in /openapi.json.')
   })
   app.use((_req, res) => fail(res, new ApiError(404, 'NOT_FOUND', 'See / for available routes.')))

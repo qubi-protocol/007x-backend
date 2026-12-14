@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { request } from 'node:http'
-import { createJournal, disconnect, inspect, replay, receipt, scenarios } from '@qubi-protocol/007x'
+import { createJournal, disconnect, inspect, investigate, replay, receipt, scenarios } from '@qubi-protocol/007x'
 import app, { createApp } from '../dist/index.js'
 
 async function listen(instance) {
@@ -49,10 +49,13 @@ test('docs, OpenAPI and engine readiness represent the actual routes', async () 
   const html = await index.text()
   const schema = await (await fetch(server.origin + '/openapi.json')).json()
   assert.equal(schema.openapi, '3.1.0')
-  for (const url of ['/health', '/v1/scenarios', '/v1/replay/{id}', '/v1/inspect', '/v1/qubi']) {
+  for (const url of ['/health', '/v1/scenarios', '/v1/replay/{id}', '/v1/inspect', '/v1/qubi', '/v1/incidents']) {
     assert.ok(schema.paths[url])
     assert.ok(html.includes(url.replace('{id}', 'million')))
   }
+  assert.equal(schema.paths['/v1/incidents'].post.responses[200].content['application/json'].schema.$ref,
+    '#/components/schemas/Incident')
+  assert.ok(schema.paths['/v1/incidents'].post.responses[429].headers['Retry-After'])
   const { data } = await api('/health')
   assert.equal(data.status, 'ok')
   assert.equal(data.engine, 'rust-wasm')
@@ -128,6 +131,62 @@ test('qubi seals a valid reconstructed journal using fresh keys and reports no s
   assert.notEqual(second.acceptedDigest, first.acceptedDigest)
 })
 
+test('the incident digest and qubi audit cover the complete SDK report at the supplied step', async () => {
+  const retry = replay('retry')
+  for (const journal of [
+    createJournal('million'), disconnect(createJournal('million')),
+    { ...retry, events: retry.events.slice(0, 7) }, retry, replay('refund'),
+  ]) {
+    const unordered = Object.fromEntries(Object.entries(journal).reverse())
+    const { data } = await api('/v1/incidents', post(JSON.stringify(unordered, null, 2)))
+    const report = investigate(journal)
+    assert.deepEqual(Object.keys(data).sort(), ['audit', 'mode', 'report', 'requestId', 'sha256'])
+    assert.deepEqual(data.report, report)
+    assert.equal(data.sha256, sha256(report))
+    assert.notEqual(data.sha256, sha256(report.journal))
+    assert.deepEqual(Object.keys(data.audit).sort(), [
+      'acceptedDigest', 'algorithms', 'plaintextBytes', 'qubiVersion', 'sealedBytes', 'tamperRejected', 'verified',
+    ])
+    assert.equal(data.audit.plaintextBytes, Buffer.byteLength(JSON.stringify(report)))
+    assert.ok(data.audit.sealedBytes > data.audit.plaintextBytes)
+    assert.equal(data.audit.verified, true)
+    assert.equal(data.audit.tamperRejected, true)
+    assert.match(data.audit.acceptedDigest, /^[a-f0-9]{96}$/)
+    assert.deepEqual(data.audit.algorithms, { signature: 'ML-DSA-65', encapsulation: 'ML-KEM-768' })
+  }
+})
+
+test('incident logs expose only the request envelope and a bounded diagnosis summary', async t => {
+  const logs = []
+  const instance = await listen(createApp(5000, 60, line => logs.push(JSON.parse(line))))
+  t.after(instance.close)
+  const { data } = await api('/v1/incidents', post(JSON.stringify(replay('retry'))), 200, instance.origin)
+  assert.equal(data.report.diagnosis.evidenceStep, 7)
+  assert.equal(data.report.decision.state, 'delivered')
+  const line = logs.find(entry => entry.requestId === data.requestId)
+  assert.ok(line.elapsedMs >= 0)
+  assert.deepEqual(line, {
+    event: 'request', requestId: data.requestId, operation: 'incidents', status: 200, elapsedMs: line.elapsedMs,
+    scenario: 'retry', state: 'delivered', steps: 8, diagnosis: 'destination_gas',
+  })
+})
+
+test('both audit routes share one per-instance budget and reject forged input before counting', async t => {
+  for (const [first, second] of [['/v1/incidents', '/v1/qubi'], ['/v1/qubi', '/v1/incidents']]) {
+    const limited = await listen(createApp(5000, 1))
+    t.after(limited.close)
+    const journal = replay('refund')
+    const body = post(JSON.stringify(journal))
+    journal.events.at(-1).failure.recovery.settledAmount = '1'
+    await api('/v1/incidents', post(JSON.stringify(journal)), 422, limited.origin)
+    await api(first, body, 200, limited.origin)
+    const { data, headers } = await api(second, body, 429, limited.origin)
+    assert.equal(data.error.code, 'RATE_LIMITED')
+    assert.ok(Number(headers.get('retry-after')) > 0 && Number(headers.get('retry-after')) <= 60)
+    await api('/v1/inspect', body, 200, limited.origin)
+  }
+})
+
 test('only valid qubi requests consume the per-instance audit budget', async t => {
   const limited = await listen(createApp(5000, 1))
   t.after(limited.close)
@@ -148,9 +207,11 @@ test('wrong methods, malformed identifiers and unexpected query fields give stab
     ['/health', 'PUT', 405, 'METHOD_NOT_ALLOWED'],
     ['/v1/inspect', 'GET', 405, 'METHOD_NOT_ALLOWED'],
     ['/v1/qubi', 'GET', 405, 'METHOD_NOT_ALLOWED'],
+    ['/v1/incidents', 'GET', 405, 'METHOD_NOT_ALLOWED'],
     ['/v1/replay/prototype', 'GET', 404, 'SCENARIO_NOT_FOUND'],
     ['/v1/replay/%zz', 'GET', 400, 'INVALID_REQUEST'],
     ['/v1/qubi?step=1', 'POST', 400, 'INVALID_QUERY'],
+    ['/v1/incidents?step=7', 'POST', 400, 'INVALID_QUERY'],
     ['/v1/replay/million?url=https://example.org', 'GET', 400, 'INVALID_QUERY'],
   ]) {
     const { data } = await api(url, { method }, status)
@@ -162,8 +223,8 @@ test('wrong methods, malformed identifiers and unexpected query fields give stab
   }
 })
 
-test('JSON validation and limits apply to both POST routes without reflecting the input', async () => {
-  for (const route of ['/v1/inspect', '/v1/qubi']) {
+test('JSON validation and limits apply to all POST routes without reflecting the input', async () => {
+  for (const route of ['/v1/inspect', '/v1/qubi', '/v1/incidents']) {
     for (const [params, status, code] of [
       [post(''), 400, 'INVALID_JSON'],
       [post('secret-example'), 400, 'INVALID_JSON'],

@@ -2,10 +2,10 @@ import {
   auditBatch, batchDigest, decodeBatch, encodeBatch, inventoryDigest,
   issueInventory, keygen, openBatchItem, sealBatch, version,
 } from '@qubi-protocol/sdk'
-import type { Journal } from '@qubi-protocol/007x'
+import type { IncidentReport, Journal } from '@qubi-protocol/007x'
 
-/** The caller supplies a reconstructed simulation, never arbitrary client bytes or keys. */
-export function verifyWithQubi(journal: Journal) {
+/** Accept only a reconstructed fixture or the SDK report derived from it. */
+export function verifyWithQubi(record: Journal | IncidentReport) {
   const owner = keygen('authority')
   const recipient = keygen('recipient')
   const algorithms = {
@@ -15,9 +15,10 @@ export function verifyWithQubi(journal: Journal) {
   if (algorithms.signature !== 'ML-DSA-65' || algorithms.encapsulation !== 'ML-KEM-768') {
     throw new Error('Unexpected qubi key types')
   }
-  const scope = { id: '007x-simulation', epoch: 1 }
-  const itemId = '007x-journal.json'
-  const plaintext = Buffer.from(JSON.stringify(journal))
+  const incident = 'journal' in record
+  const scope = { id: incident ? '007x-incident' : '007x-simulation', epoch: 1 }
+  const itemId = incident ? '007x-incident.json' : '007x-journal.json'
+  const plaintext = Buffer.from(JSON.stringify(record))
   const items = [{ id: itemId, plaintext, recipientPublicKeys: [recipient.publicKey] }]
   const inventory = issueInventory({ ...scope, signingKey: owner.privateKey, items })
   const trust = {
@@ -37,7 +38,7 @@ export function verifyWithQubi(journal: Journal) {
 
   const pins = { trust, expectedDigest, itemId, privateKey: recipient.privateKey }
   const restored = openBatchItem({ ...pins, batch })
-  if (!restored.equals(plaintext)) throw new Error('Recovered journal differs from the approved bytes')
+  if (!restored.equals(plaintext)) throw new Error('Recovered record differs from the approved bytes')
 
   // An independent challenge within this request. Preserve the accepted digest.
   const changed = decodeBatch(delivery)
