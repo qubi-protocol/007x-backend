@@ -60,6 +60,7 @@ function report(req: Request, res: Response, full: Journal) {
   if (submissions !== 1 || decision.submissions !== submissions) {
     throw new Error('Submission count mismatch')
   }
+  res.locals.outcome = { scenario: journal.scenario, steps: count, state: decision.state }
   res.json({
     requestId: res.locals.requestId, mode, scenario: journal.scenario,
     eventCount: count, submissions, decision, sha256: digest(journal), receipt: receipt(journal), journal,
@@ -84,7 +85,10 @@ const handleError: ErrorRequestHandler = (error, req, res, next) => {
   fail(res, new ApiError(500, 'INTERNAL_ERROR', 'The replay engine could not complete the request.'))
 }
 
-export function createApp(bodyTimeoutMs = 5_000, maxSealsPerMinute = 60) {
+export function createApp(
+  bodyTimeoutMs = 5_000, maxSealsPerMinute = 60,
+  trace: (line: string) => void = console.info,
+) {
   const app = express()
   // Bounded queue of timestamps only. This is local to each running instance.
   const recentSeals: number[] = []
@@ -94,6 +98,16 @@ export function createApp(bodyTimeoutMs = 5_000, maxSealsPerMinute = 60) {
   app.set('query parser', 'simple')
   app.use((req, res, next) => {
     res.locals.requestId = randomUUID()
+    const started = performance.now()
+    // Use only a fixed route template. Never log a raw request path, body or key material.
+    res.once('finish', () => {
+      const route: unknown = req.route?.path
+      const operation = typeof route === 'string' ? route :
+        req.path === '/v1/qubi' ? 'qubi' : req.path === '/v1/inspect' ? 'inspect' : 'other'
+      trace(JSON.stringify({ event: 'request', requestId: res.locals.requestId,
+        operation, status: res.statusCode, elapsedMs: +(performance.now() - started).toFixed(2),
+        ...res.locals.outcome }))
+    })
     res.set({
       'X-Request-ID': res.locals.requestId,
       'X-Content-Type-Options': 'nosniff',

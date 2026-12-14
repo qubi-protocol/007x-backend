@@ -4,6 +4,8 @@ A dropped connection leaves a question for a wallet developer. Did the transfer 
 
 All routes operate on simulation fixtures. No wallet, private key, chain connection, 0x API key or database is needed. The service never initiates a transfer.
 
+[Live API](https://007x-backend.vercel.app/) · [OpenAPI](https://007x-backend.vercel.app/openapi.json) · [Incident drill and loopback measurements](docs/incident.md)
+
 ## Run locally
 
 Use Node.js 26.x with npm.

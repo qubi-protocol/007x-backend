@@ -195,3 +195,18 @@ test('an unfinished request body times out with a structured response', { timeou
   assert.equal(response.statusCode, 408)
   assert.equal(JSON.parse(body).error.code, 'REQUEST_TIMEOUT')
 })
+
+test('completed request telemetry correlates a retry without recording the journal or URL', async () => {
+  const logs = []
+  const instance = await listen(createApp(5000, 60, line => logs.push(JSON.parse(line))))
+  try {
+    const {data} = await api('/v1/inspect?step=7', post(JSON.stringify(replay('retry'))), 200, instance.origin)
+    const line = logs.find(entry => entry.requestId === data.requestId)
+    assert.equal(line.operation, 'inspect')
+    assert.equal(line.status, 200)
+    assert.equal(line.state, 'retrying')
+    assert.equal(line.steps, 7)
+    assert.ok(line.elapsedMs >= 0)
+    assert.doesNotMatch(JSON.stringify(line), /step=|0x|quoteId|originTxHash|transactions/)
+  } finally { instance.close() }
+})

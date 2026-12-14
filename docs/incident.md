@@ -1,0 +1,57 @@
+# Incident drill · Is a second signature required?
+
+**Decision at event 7 — keep tracking the original transfer.** In the synthetic `retry` mission, the destination call runs out of gas after the origin transaction succeeds. The client also loses connectivity earlier in the run. The journal separates these two events.
+
+## Reproduce locally
+
+Run from the backend checkout with Node.js 26.x. The first terminal starts the [loopback listener](../src/local.ts).
+
+```sh
+npm ci
+npm run build
+PORT=4100 npm start
+```
+
+In a second terminal, inspect four points in the same fixed replay with curl and jq.
+
+```sh
+API=http://127.0.0.1:4100
+curl -fsS "$API/health" | jq '{status, engine, mode}'
+for step in 3 5 7 8; do
+  curl -fsS "$API/v1/replay/retry?step=$step" |
+    jq '{requestId, eventCount, submissions, decision, receipt, last: .journal.events[-1]}'
+done
+```
+
+| Event | Evidence | Wallet action |
+| --- | --- | --- |
+| 3 · 4 s | Client disconnected. No receipt. | Reconnect with the original transaction reference. |
+| 5 · 8 s | Base confirmed execution. No destination receipt. | Keep polling. |
+| 7 · 12 s | `bridge_failed`, `manual_action_required`, `out_of_gas` | Show “Retrying delivery”. No signature prompt. |
+| 8 · 14 s | `bridge_filled`, 250,000 USDC on Arbitrum | Display the receipt and stop polling. |
+
+Times are simulated. The [0x recovery guide](https://docs.0x.org/cross-chain/cross-chain-api/key-concepts/handling-failures-and-recovery) assigns this destination retry to 0x. A wallet that treats every `bridge_failed` as terminal could invite a second purchase. Branch on the typed decision and reserve the completion screen for settlement evidence.
+
+## Triage a contradictory result
+
+Reinspect the raw journal through the same API used by the browser.
+
+```sh
+curl -fsS "$API/v1/replay/retry" | jq '.journal' |
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- "$API/v1/inspect" |
+  jq '{requestId, sha256, submissions, receipt}'
+```
+
+- **HTTP 422** means the submitted journal failed fixture validation. Keep the original export. Check its scenario, identifiers and ordered events.
+- **HTTP 200** describes a successful API request. Verify one submission, a null receipt at step 7 and the final Arbitrum amount at step 8. Compare digests only for identical event histories. A browser run can disconnect at a different point.
+- **Unexpected outcome** warrants preserving the journal and request ID. Run `npm test` to exercise the [HTTP and SDK comparisons](../test/http.test.mjs). If replay and inspection agree, compare the UI cursor with the report's `eventCount`.
+
+The [Express handler](../src/index.ts) creates a fresh `X-Request-ID` matching the JSON `requestId` for each request. A local step 7 example was `6978c3a6-c681-4e36-bcc4-fc01e8e36170`. Unexpected server failures emit `engine_error` with that request's ID. Search the server logs for this ID. Each completed request emits a JSON record with an operation, HTTP status and elapsed milliseconds. Replay and inspection also report the scenario, number of steps and decision state. Payloads, raw URLs and keys stay out of these records. These logs cover the HTTP service only. The journal is the client event trace.
+
+## Check local response time
+
+```sh
+node scripts/check-replay.mjs
+```
+
+The [check](../scripts/check-replay.mjs) verifies steps 7 and 8, then times 20 sequential step 8 reads on loopback. One run with Node 26.3.0 on macOS arm64 returned **20 HTTP 200 responses, p50 0.69 ms and p95 1.06 ms**. Nearest-rank timings cover the request through the last response byte and exclude client-side JSON parsing and checks. This small local sample measures neither hosted latency nor bridge settlement time.
