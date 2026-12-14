@@ -1,0 +1,336 @@
+{
+  "transport": "loopback HTTP",
+  "scenario": "retry",
+  "step": 8,
+  "mode": "simulation",
+  "auditLimit": 1,
+  "unavailableCause": "Injected audit adapter exception",
+  "limited": {
+    "sealed": {
+      "route": "/v1/incidents",
+      "status": 200,
+      "retryAfter": null,
+      "body": {
+        "requestId": "fa8a4e1e-19ac-447a-89f5-39dddb416550",
+        "mode": "simulation",
+        "report": {
+          "version": 1,
+          "journal": {
+            "version": 1,
+            "scenario": "retry",
+            "originChain": 8453,
+            "originTxHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703",
+            "quoteId": "0xa703a703a703a703a703a703a703a703",
+            "events": [
+              {
+                "kind": "submitted",
+                "at": 0
+              },
+              {
+                "at": 2000,
+                "kind": "status",
+                "status": "origin_tx_pending",
+                "txHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703"
+              },
+              {
+                "kind": "disconnected",
+                "at": 4000
+              },
+              {
+                "kind": "reconnected",
+                "at": 6000
+              },
+              {
+                "at": 8000,
+                "kind": "status",
+                "status": "origin_tx_confirmed",
+                "txHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703"
+              },
+              {
+                "at": 10000,
+                "kind": "status",
+                "status": "bridge_pending"
+              },
+              {
+                "at": 12000,
+                "kind": "status",
+                "status": "bridge_failed",
+                "bridge": "stargate",
+                "failure": {
+                  "status": "manual_action_required",
+                  "reason": "out_of_gas"
+                }
+              },
+              {
+                "at": 14000,
+                "kind": "status",
+                "status": "bridge_filled",
+                "txHash": "0xb703b703b703b703b703b703b703b703b703b703b703b703b703b703b703b703",
+                "settledBuyAmount": "250000000000"
+              }
+            ]
+          },
+          "decision": {
+            "state": "delivered",
+            "action": "done",
+            "terminal": true,
+            "submissions": 1,
+            "reason": "The bridge reports delivery to the destination.",
+            "bridge": "stargate"
+          },
+          "receipt": {
+            "chain": "Arbitrum",
+            "chainId": 42161,
+            "token": "USDC",
+            "txHash": "0xb703b703b703b703b703b703b703b703b703b703b703b703b703b703b703b703",
+            "amount": "250000"
+          },
+          "diagnosis": {
+            "code": "destination_gas",
+            "headline": "Destination ran out of gas",
+            "detail": "The retry delivered USDC on Arbitrum.",
+            "next": "Review the delivery receipt.",
+            "evidenceStep": 7
+          },
+          "metrics": {
+            "elapsedMs": 14000,
+            "offlineMs": 2000,
+            "lastStatusAgeMs": 0,
+            "observations": 5
+          }
+        },
+        "sha256": "19d71ea313246df87acac559d26b585e5c9b176e4cb0acedfb4cb13f1fc0c7d7",
+        "audit": {
+          "qubiVersion": "0.1.2",
+          "algorithms": {
+            "signature": "ML-DSA-65",
+            "encapsulation": "ML-KEM-768"
+          },
+          "verified": true,
+          "tamperRejected": true,
+          "plaintextBytes": 1532,
+          "sealedBytes": 22318,
+          "acceptedDigest": "66195bdb2129248001a196e71f5ebea36cfa6a5f7864cddffc2f65c8725f6608597a6c409040d84c2c58687b025a2c4a"
+        }
+      }
+    },
+    "throttled": {
+      "route": "/v1/incidents",
+      "status": 429,
+      "retryAfter": "60",
+      "body": {
+        "requestId": "e6bf1c2f-298f-4e1b-becd-b810a9892412",
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "Pause audit requests until Retry-After has elapsed."
+        }
+      }
+    },
+    "diagnosis": {
+      "route": "/v1/diagnose",
+      "status": 200,
+      "retryAfter": null,
+      "body": {
+        "requestId": "d3dd66b1-f569-48f6-aa75-60e87a111882",
+        "mode": "simulation",
+        "report": {
+          "version": 1,
+          "journal": {
+            "version": 1,
+            "scenario": "retry",
+            "originChain": 8453,
+            "originTxHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703",
+            "quoteId": "0xa703a703a703a703a703a703a703a703",
+            "events": [
+              {
+                "kind": "submitted",
+                "at": 0
+              },
+              {
+                "at": 2000,
+                "kind": "status",
+                "status": "origin_tx_pending",
+                "txHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703"
+              },
+              {
+                "kind": "disconnected",
+                "at": 4000
+              },
+              {
+                "kind": "reconnected",
+                "at": 6000
+              },
+              {
+                "at": 8000,
+                "kind": "status",
+                "status": "origin_tx_confirmed",
+                "txHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703"
+              },
+              {
+                "at": 10000,
+                "kind": "status",
+                "status": "bridge_pending"
+              },
+              {
+                "at": 12000,
+                "kind": "status",
+                "status": "bridge_failed",
+                "bridge": "stargate",
+                "failure": {
+                  "status": "manual_action_required",
+                  "reason": "out_of_gas"
+                }
+              },
+              {
+                "at": 14000,
+                "kind": "status",
+                "status": "bridge_filled",
+                "txHash": "0xb703b703b703b703b703b703b703b703b703b703b703b703b703b703b703b703",
+                "settledBuyAmount": "250000000000"
+              }
+            ]
+          },
+          "decision": {
+            "state": "delivered",
+            "action": "done",
+            "terminal": true,
+            "submissions": 1,
+            "reason": "The bridge reports delivery to the destination.",
+            "bridge": "stargate"
+          },
+          "receipt": {
+            "chain": "Arbitrum",
+            "chainId": 42161,
+            "token": "USDC",
+            "txHash": "0xb703b703b703b703b703b703b703b703b703b703b703b703b703b703b703b703",
+            "amount": "250000"
+          },
+          "diagnosis": {
+            "code": "destination_gas",
+            "headline": "Destination ran out of gas",
+            "detail": "The retry delivered USDC on Arbitrum.",
+            "next": "Review the delivery receipt.",
+            "evidenceStep": 7
+          },
+          "metrics": {
+            "elapsedMs": 14000,
+            "offlineMs": 2000,
+            "lastStatusAgeMs": 0,
+            "observations": 5
+          }
+        },
+        "sha256": "19d71ea313246df87acac559d26b585e5c9b176e4cb0acedfb4cb13f1fc0c7d7"
+      }
+    }
+  },
+  "unavailable": {
+    "failed": {
+      "route": "/v1/incidents",
+      "status": 503,
+      "retryAfter": null,
+      "body": {
+        "requestId": "042132df-a6c1-49ce-b559-74828589ad08",
+        "error": {
+          "code": "AUDIT_UNAVAILABLE",
+          "message": "Audit unavailable. Send the same journal to /v1/diagnose for a plain report."
+        }
+      }
+    },
+    "diagnosis": {
+      "route": "/v1/diagnose",
+      "status": 200,
+      "retryAfter": null,
+      "body": {
+        "requestId": "af8efebf-83ba-4976-9c03-bb986e3c3084",
+        "mode": "simulation",
+        "report": {
+          "version": 1,
+          "journal": {
+            "version": 1,
+            "scenario": "retry",
+            "originChain": 8453,
+            "originTxHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703",
+            "quoteId": "0xa703a703a703a703a703a703a703a703",
+            "events": [
+              {
+                "kind": "submitted",
+                "at": 0
+              },
+              {
+                "at": 2000,
+                "kind": "status",
+                "status": "origin_tx_pending",
+                "txHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703"
+              },
+              {
+                "kind": "disconnected",
+                "at": 4000
+              },
+              {
+                "kind": "reconnected",
+                "at": 6000
+              },
+              {
+                "at": 8000,
+                "kind": "status",
+                "status": "origin_tx_confirmed",
+                "txHash": "0xa703a703a703a703a703a703a703a703a703a703a703a703a703a703a703a703"
+              },
+              {
+                "at": 10000,
+                "kind": "status",
+                "status": "bridge_pending"
+              },
+              {
+                "at": 12000,
+                "kind": "status",
+                "status": "bridge_failed",
+                "bridge": "stargate",
+                "failure": {
+                  "status": "manual_action_required",
+                  "reason": "out_of_gas"
+                }
+              },
+              {
+                "at": 14000,
+                "kind": "status",
+                "status": "bridge_filled",
+                "txHash": "0xb703b703b703b703b703b703b703b703b703b703b703b703b703b703b703b703",
+                "settledBuyAmount": "250000000000"
+              }
+            ]
+          },
+          "decision": {
+            "state": "delivered",
+            "action": "done",
+            "terminal": true,
+            "submissions": 1,
+            "reason": "The bridge reports delivery to the destination.",
+            "bridge": "stargate"
+          },
+          "receipt": {
+            "chain": "Arbitrum",
+            "chainId": 42161,
+            "token": "USDC",
+            "txHash": "0xb703b703b703b703b703b703b703b703b703b703b703b703b703b703b703b703",
+            "amount": "250000"
+          },
+          "diagnosis": {
+            "code": "destination_gas",
+            "headline": "Destination ran out of gas",
+            "detail": "The retry delivered USDC on Arbitrum.",
+            "next": "Review the delivery receipt.",
+            "evidenceStep": 7
+          },
+          "metrics": {
+            "elapsedMs": 14000,
+            "offlineMs": 2000,
+            "lastStatusAgeMs": 0,
+            "observations": 5
+          }
+        },
+        "sha256": "19d71ea313246df87acac559d26b585e5c9b176e4cb0acedfb4cb13f1fc0c7d7"
+      }
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "scope": "archived-qubi-v14",
+  "incidentReportSha256": null,
+  "repository": "https://github.com/qubi-protocol/protocol.git",
+  "revision": "1dfb060e777ef41011745008b9a9222dc17c20a6",
+  "verifier": {
+    "rustSourceSha256": "31b61d9ff9949ae85cdfc41b4da6315ae4250cb2936760d6ded8ec51a5e35839",
+    "runnerSha256": "47fa4b162e7845b5ccfd1e4b59531f7bca2bef010c89062def15054a9372fd54",
+    "cargoManifestSha256": "041cecbd8caf276584a53d4a013109bb659273dbbc2e1883448e9b4505ab196a",
+    "cargoLockSha256": "ab388c559708fa9397ade421a2f4893e752635bdb4af3b26ffb77353b79ee4ad",
+    "launcherSha256": "351e0031a2d2f6bf66a54a19de075e884faccab16c777d5ffec562bab154f464",
+    "parameters": "845fdbd075885618df947dbd97d955440b1eb3b06cdd7146f1b87deed50a2023"
+  },
+  "guest": {
+    "imageId": "92dda4eb733a5a76f12ba0b73d9283181991eb5343fb4998097b9c9b15d1df29",
+    "elfSha256": "751469eff04f268ecd8a9508bcf8185dd68d84e5d8ce9fa161197c75106e9b61"
+  },
+  "input": {
+    "publicJsonSha256": "d7399d6b2cb64135b1b2e174416179ba27d3e94fd1e3f49a4a3a3e03b1d5ae96",
+    "primaryJsonSha256": "8ab66e1b155f7a4e12ca60e3dca9e7e5a756c460af326ac3bf2e240d16d10426",
+    "alternateJsonSha256": "f89a775be36d9a477fd27d14a85146a67209bfeada18c0f899f6a29ac8ab8c24"
+  },
+  "generic": {
+    "accepted_primary": true,
+    "rejected_alternate": true,
+    "proofBytes": 3051165,
+    "proofSha256": "7ff6105823a87ec5ebb5a20b956ef2205fc3dd87fe5c87c792c2ce899a81772f",
+    "receiptSha256": "68ea371f4e672d10f3dbcf0da89139f4a808e350a530a49fd8d83f82ab3ab0a5"
+  },
+  "grouped": {
+    "accepted_primary": true,
+    "rejected_alternate": true,
+    "proofBytes": 3051165,
+    "proofSha256": "ce316b9aef926cf01782e9312397b8a7b6c943af0938dde749ffda9304c2556e",
+    "receiptSha256": "a292fabf23a0bd49663208cf494905583b9ec07f09367bd56e36c66fffe72a71"
+  }
+}

@@ -12,6 +12,10 @@ const amount = { type: 'string', pattern: '^[0-9]+$' }
 const decimal = { type: 'string', pattern: '^[0-9]+([.][0-9]+)?$' }
 const txHash = { type: 'string', pattern: '^0x[0-9a-f]{64}$' }
 const sha256 = { type: 'string', pattern: '^[0-9a-f]{64}$' }
+const archivedReceipt = object({
+  accepted_primary: { const: true }, rejected_alternate: { const: true },
+  proofBytes: integer, proofSha256: sha256, receiptSha256: sha256,
+})
 const scenario = strings(...scenarios.map(item => item.id))
 const context = { requestId: { type: 'string', format: 'uuid' }, mode: { const: 'simulation' } }
 const auditFields = {
@@ -47,6 +51,7 @@ const journalErrors = {
 }
 const auditErrors = {
   ...journalErrors,
+  503: response('Error', 'Audit unavailable. Submit the same journal to POST /v1/diagnose for a plain incident report.'),
   429: {
     ...response('Error', 'Shared audit budget exhausted'),
     headers: {
@@ -64,6 +69,12 @@ export const openapi = {
   },
   servers: [{ url: '/' }],
   paths: {
+    '/v1/proofs/v14': { get: {
+      summary: 'Read the pinned qubi V14 native verification result',
+      description: 'CI checks two archived receipts against the original and alternate statements. This archive does not cover a 007X incident.',
+      operationId: 'getArchivedProof',
+      responses: { 200: response('ArchivedProof', 'Verified archive and SHA-256 digests'), ...errors },
+    } },
     '/health': { get: {
       summary: 'Verify that the Rust WebAssembly engine responds', operationId: 'health',
       responses: { 200: response('Health', 'Ready'), ...errors },
@@ -74,9 +85,11 @@ export const openapi = {
     } },
     '/v1/recovery/{id}': { get: {
       summary: 'Inspect a simulated wallet decision, starting with permanent failure',
-      description: 'All observations are synthetic. Poll only when polling is true. A support action can be terminal (failed) or unresolved (support). The 0x support reference is decision.zid. The digest covers compact JSON of id, decision, receipt, walletText, evidence and polling in that order.',
+      description: 'All observations are synthetic. Follow polling independently of decision.action. Unresolved xBridge support keeps polling true. The desk rechecks after 5 and 10 seconds, then pauses for support. Terminal decisions stop immediately. The support reference is decision.zid. The digest covers compact JSON of id, decision, receipt, walletText, evidence and polling in that order.',
       operationId: 'getRecoveryCase',
-      parameters: [{ in: 'path', name: 'id', required: true, schema: strings(...cases), example: 'failed' }],
+      parameters: [{ in: 'path', name: 'id', required: true, schema: strings(...cases), example: 'failed' },
+        { in: 'query', name: 'outcome', required: false, schema: strings('delivered', 'failed'),
+          description: 'xbridge only. Simulate one later observation for the same submission. Omit to keep the case unresolved.' }],
       responses: { 200: response('RecoveryCase', 'Simulated observation and guidance'),
         404: response('Error', 'Unknown recovery case'), ...errors },
     } },
@@ -107,9 +120,18 @@ export const openapi = {
         ...auditErrors,
       },
     } },
+    '/v1/diagnose': { post: {
+      summary: 'Diagnose a transfer without consuming an audit slot',
+      description: 'Same simulation journal and full report as /v1/incidents. No sealing or audit dependency. SHA-256 covers the compact UTF-8 JSON of report.',
+      operationId: 'diagnoseIncident', requestBody,
+      responses: {
+        200: response('PlainIncident', 'Diagnosis, evidence, receipt status and report digest'),
+        ...journalErrors,
+      },
+    } },
     '/v1/incidents': { post: {
       summary: 'Diagnose a simulated transfer and audit its complete incident report',
-      description: 'Send only the journal, without query parameters. SHA-256 and the qubi audit cover the compact UTF-8 JSON of report, including its journal, decision, receipt, diagnosis and metrics. Shares 60 audits per rolling minute per instance with /v1/qubi.',
+      description: 'Send only the journal, without query parameters. SHA-256 and the qubi audit cover the compact UTF-8 JSON of report, including its journal, decision, receipt, diagnosis and metrics. Shares 60 audits per rolling minute per production instance with /v1/qubi. Use /v1/diagnose immediately on 429 or 503.',
       operationId: 'investigateIncident', requestBody,
       responses: {
         200: response('Incident', 'SDK incident report with its digest and qubi audit'),
@@ -119,7 +141,21 @@ export const openapi = {
   },
   components: {
     schemas: {
-      Health: object({ ...context, status: { const: 'ok' }, service: { const: '007x-backend' }, version: text, engine: { const: 'rust-wasm' } }),
+      ArchivedProof: object({
+        requestId: context.requestId, mode: { const: 'archive' }, scope: { const: 'archived-qubi-v14' },
+        incidentReportSha256: { type: 'null' }, repository: text,
+        revision: { type: 'string', pattern: '^[0-9a-f]{40}$' },
+        verifier: object({
+          rustSourceSha256: sha256, runnerSha256: sha256, cargoManifestSha256: sha256,
+          cargoLockSha256: sha256, launcherSha256: sha256, parameters: sha256,
+        }),
+        guest: object({ imageId: sha256, elfSha256: sha256 }),
+        input: object({ publicJsonSha256: sha256, primaryJsonSha256: sha256, alternateJsonSha256: sha256 }),
+        generic: archivedReceipt, grouped: archivedReceipt,
+      }),
+      Health: object({ ...context, status: { const: 'ok' }, service: { const: '007x-backend' }, version: text,
+        engine: { const: 'rust-wasm' }, release: object({ tag: text, source: text, manifestSha256: sha256,
+          wasmSha256: sha256, revision: text, region: text, environment: text }) }),
       Scenarios: object({ ...context, scenarios: { type: 'array', items: ref('Scenario') } }),
       Scenario: object({
         id: scenario, title: text, description: text, origin: text, destination: text,
@@ -171,6 +207,7 @@ export const openapi = {
         receipt: { oneOf: [ref('Receipt'), { type: 'null' }] },
         diagnosis: ref('Diagnosis'), metrics: ref('Metrics'),
       }),
+      PlainIncident: object({ ...context, report: ref('IncidentReport'), sha256 }),
       Incident: object({
         ...context, report: ref('IncidentReport'), sha256, audit: ref('IncidentAudit'),
       }),

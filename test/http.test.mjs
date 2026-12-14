@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { request } from 'node:http'
 import { createJournal, disconnect, inspect, investigate, replay, receipt, scenarios } from '@qubi-protocol/007x'
-import app, { createApp } from '../dist/index.js'
+import app, { auditLimit, createApp } from '../dist/index.js'
+import { checkDiagnosis } from '../scripts/check-diagnosis.mjs'
+import archive from '../src/v14.json' with { type: 'json' }
+import pairs from '../docs/diagnosis.json' with { type: 'json' }
 
 async function listen(instance) {
   const server = instance.listen(0, '127.0.0.1')
@@ -49,13 +52,18 @@ test('docs, OpenAPI and engine readiness represent the actual routes', async () 
   const html = await index.text()
   const schema = await (await fetch(server.origin + '/openapi.json')).json()
   assert.equal(schema.openapi, '3.1.0')
-  for (const url of ['/health', '/v1/scenarios', '/v1/replay/{id}', '/v1/inspect', '/v1/qubi', '/v1/incidents']) {
+  for (const url of ['/health', '/v1/scenarios', '/v1/replay/{id}', '/v1/inspect', '/v1/qubi', '/v1/incidents', '/v1/diagnose', '/v1/proofs/v14']) {
     assert.ok(schema.paths[url])
     assert.ok(html.includes(url.replace('{id}', 'million')))
   }
   assert.equal(schema.paths['/v1/incidents'].post.responses[200].content['application/json'].schema.$ref,
     '#/components/schemas/Incident')
   assert.ok(schema.paths['/v1/incidents'].post.responses[429].headers['Retry-After'])
+  assert.ok(schema.paths['/v1/incidents'].post.responses[503])
+  assert.equal(schema.paths['/v1/diagnose'].post.responses[200].content['application/json'].schema.$ref,
+    '#/components/schemas/PlainIncident')
+  assert.equal(schema.paths['/v1/diagnose'].post.responses[429], undefined)
+  assert.equal(schema.paths['/v1/diagnose'].post.responses[503], undefined)
   const { data } = await api('/health')
   assert.equal(data.status, 'ok')
   assert.equal(data.engine, 'rust-wasm')
@@ -63,6 +71,56 @@ test('docs, OpenAPI and engine readiness represent the actual routes', async () 
   assert.deepEqual(listing.scenarios, scenarios)
   assert.notEqual(listing.requestId, data.requestId)
 })
+
+test('V14 result exposes only archived statements and pins both native verification outcomes', async () => {
+  const response = await fetch(server.origin + '/v1/proofs/v14')
+  assert.equal(response.status, 200)
+  const { requestId, mode, ...result } = await response.json()
+  assert.equal(response.headers.get('x-request-id'), requestId)
+  assert.equal(mode, 'archive')
+  assert.deepEqual(result, archive)
+  assert.equal(result.scope, 'archived-qubi-v14')
+  assert.equal(result.incidentReportSha256, null)
+  assert.equal(result.revision, '1dfb060e777ef41011745008b9a9222dc17c20a6')
+  for (const value of [...Object.values(result.verifier), ...Object.values(result.input), ...Object.values(result.guest)]) {
+    assert.match(value, /^[0-9a-f]{64}$/)
+  }
+  assert.notEqual(result.input.primaryJsonSha256, result.input.alternateJsonSha256)
+  for (const receipt of [result.grouped, result.generic]) {
+    assert.equal(receipt.accepted_primary, true)
+    assert.equal(receipt.rejected_alternate, true)
+    assert.match(receipt.receiptSha256, /^[0-9a-f]{64}$/)
+    assert.match(receipt.proofSha256, /^[0-9a-f]{64}$/)
+  }
+  await api('/v1/proofs/v14?sha256=unrelated', undefined, 400)
+  await api('/v1/proofs/v14', post('{}'), 405)
+})
+
+test('only a preview deployment can lower the production audit budget', () => {
+  assert.equal(auditLimit({ VERCEL_ENV: 'preview', AUDIT_LIMIT: '3' }), 3)
+  assert.equal(auditLimit({ VERCEL_ENV: 'production', AUDIT_LIMIT: '3' }), 60)
+  for (const AUDIT_LIMIT of ['-1', '0', '61', '1.5', 'NaN']) {
+    assert.equal(auditLimit({ VERCEL_ENV: 'preview', AUDIT_LIMIT }), 60)
+  }
+})
+
+for (const step of [7, 8]) {
+  test('plain diagnosis preserves cause, receipt status and digest through 429 and 503 at step ' + step,
+    async () => {
+      const live = await checkDiagnosis(step)
+      if (step === 8) {
+        // Keep the checked-in examples reproducible as the SDK evolves.
+        const reference = live.limited.diagnosis.body
+        for (const result of [pairs.limited.sealed, pairs.limited.diagnosis, pairs.unavailable.diagnosis]) {
+          assert.deepEqual(result.body.report, reference.report)
+          assert.equal(result.body.sha256, reference.sha256)
+        }
+        assert.equal(pairs.limited.throttled.status, 429)
+        assert.ok(Number(pairs.limited.throttled.retryAfter) > 0)
+        assert.equal(pairs.unavailable.failed.status, 503)
+      }
+    })
+}
 
 test('preflight permits JSON POST without enabling credentials', async () => {
   const response = await fetch(server.origin + '/v1/qubi', {
@@ -167,6 +225,7 @@ test('incident logs expose only the request envelope and a bounded diagnosis sum
   assert.ok(line.elapsedMs >= 0)
   assert.deepEqual(line, {
     event: 'request', requestId: data.requestId, operation: 'incidents', status: 200, elapsedMs: line.elapsedMs,
+    revision: process.env.VERCEL_GIT_COMMIT_SHA || process.env.RELEASE_COMMIT || 'development',
     scenario: 'retry', state: 'delivered', steps: 8, diagnosis: 'destination_gas',
   })
 })
@@ -208,10 +267,12 @@ test('wrong methods, malformed identifiers and unexpected query fields give stab
     ['/v1/inspect', 'GET', 405, 'METHOD_NOT_ALLOWED'],
     ['/v1/qubi', 'GET', 405, 'METHOD_NOT_ALLOWED'],
     ['/v1/incidents', 'GET', 405, 'METHOD_NOT_ALLOWED'],
+    ['/v1/diagnose', 'GET', 405, 'METHOD_NOT_ALLOWED'],
     ['/v1/replay/prototype', 'GET', 404, 'SCENARIO_NOT_FOUND'],
     ['/v1/replay/%zz', 'GET', 400, 'INVALID_REQUEST'],
     ['/v1/qubi?step=1', 'POST', 400, 'INVALID_QUERY'],
     ['/v1/incidents?step=7', 'POST', 400, 'INVALID_QUERY'],
+    ['/v1/diagnose?step=7', 'POST', 400, 'INVALID_QUERY'],
     ['/v1/replay/million?url=https://example.org', 'GET', 400, 'INVALID_QUERY'],
   ]) {
     const { data } = await api(url, { method }, status)
@@ -224,7 +285,7 @@ test('wrong methods, malformed identifiers and unexpected query fields give stab
 })
 
 test('JSON validation and limits apply to all POST routes without reflecting the input', async () => {
-  for (const route of ['/v1/inspect', '/v1/qubi', '/v1/incidents']) {
+  for (const route of ['/v1/inspect', '/v1/qubi', '/v1/incidents', '/v1/diagnose']) {
     for (const [params, status, code] of [
       [post(''), 400, 'INVALID_JSON'],
       [post('secret-example'), 400, 'INVALID_JSON'],
@@ -310,7 +371,7 @@ test('every published recovery answer agrees with the SDK, submission count and 
     assert.equal(mode,'simulation')
     assert.equal(report.id,id)
     assert.equal(digest,sha256(report))
-    assert.equal(report.polling,d.action==='poll')
+    assert.equal(report.polling,id==='stargate'||id==='xbridge')
     assert.equal(d.submissions,1)
     assert.deepEqual([d.state,d.action,d.terminal,Boolean(r)],expected[id],id)
     if (r) {
@@ -325,4 +386,43 @@ test('every published recovery answer agrees with the SDK, submission count and 
   await api('/v1/recovery/unknown',undefined,404)
   await api('/v1/recovery/failed?step=7',undefined,400)
   await api('/v1/recovery/failed',{method:'POST'},405)
+})
+
+test('xBridge separates guidance from observation, preserves one reference and stops at either terminal outcome', async () => {
+  const path = '/v1/recovery/xbridge'
+  const zid = 'sim-007x-xbridge-02'
+  for (const ending of ['', '', '', '?outcome=delivered', '?outcome=failed']) {
+    const { data: { requestId, mode, sha256: hash, ...sample } } = await api(path + ending)
+    const expected = ending.slice('?outcome='.length) || 'support'
+    assert.equal(sha256(sample), hash)
+    assert.equal(sample.decision.state, expected)
+    assert.equal(sample.decision.zid, zid)
+    assert.equal(sample.decision.submissions, 1)
+    assert.equal(sample.decision.terminal, Boolean(ending))
+    assert.equal(sample.polling, !ending)
+    if (expected === 'delivered') {
+      assert.match(sample.decision.reason, /receipt and ERC-20 Transfer/)
+      assert.equal(sample.receipt.txHash, '0x' + 'b703'.repeat(16))
+    } else {
+      assert.equal(sample.receipt, null)
+      assert.equal(sample.decision.action, 'support')
+      assert.match(sample.walletText, /Do not send again.*sim-007x-xbridge-02/)
+    }
+  }
+  for (const bad of ['?outcome=other', '?outcome=failed&outcome=delivered', '?step=7']) {
+    await api(path + bad, undefined, 400)
+  }
+  await api('/v1/recovery/failed?outcome=delivered', undefined, 400)
+})
+
+test('health exposes the release identity and actual loaded engine for request correlation', async () => {
+  const { release } = (await api('/health')).data
+  const { readFile } = await import('node:fs/promises')
+  const raw = await readFile(new URL('../vendor/manifest.json', import.meta.url))
+  const expected = JSON.parse(raw)
+  assert.equal(release.source, expected.source)
+  assert.equal(release.tag, expected.tag)
+  assert.equal(release.manifestSha256, createHash('sha256').update(raw).digest('hex'))
+  assert.equal(release.wasmSha256, expected.sha256['recovery.wasm'])
+  assert.equal((await api('/v1/recovery/failed')).headers.get('x-007x-revision'), release.revision)
 })

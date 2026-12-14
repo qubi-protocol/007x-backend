@@ -1,5 +1,5 @@
 import {
-  checkTransfer, evaluate, readStatus, receipt, replay, walletGuidance,
+  checkTransfer, evaluate, readStatus, receipt, recheckDelayMs, replay, walletGuidance,
   type Decision, type Receipt, type RecoveryEvent,
 } from '@qubi-protocol/007x'
 
@@ -17,7 +17,7 @@ function answer(id: RecoveryId, decision: Decision, evidence: string, settlement
   }
   return {
     id, decision, receipt: settlement, walletText: walletGuidance(decision), evidence,
-    polling: !decision.terminal && decision.action === 'poll',
+    polling: recheckDelayMs(decision) !== null,
   }
 }
 
@@ -28,7 +28,7 @@ const other = { chainId: 42161, txHash: '0x' + 'c703'.repeat(16) }
 const token = '0x' + 'ab'.repeat(20)
 const recipient = '0x' + 'cd'.repeat(20)
 const baseUnits = '250000000000'
-const bridge = 'stargate'
+const xbridgeRef = 'sim-007x-xbridge-02'
 const rpcUrl = 'https://origin.invalid/'
 const destinationUrl = 'https://destination.invalid/'
 const apiKey = 'simulation'
@@ -56,11 +56,13 @@ function simulator(status: object, wrongRecipient = false): typeof fetch {
   }
 }
 
-async function destinationCase(id: 'destination' | 'unrelated' | 'contradictory' | 'provider-only') {
+async function destinationCase(id: 'destination' | 'unrelated' | 'contradictory' | 'provider-only' | 'xbridge',
+  history?: RecoveryEvent[]) {
+  const bridge = id === 'xbridge' ? 'xbridge' : 'stargate'
   const linked = id !== 'unrelated'
   // The last transaction is a swap on the correct network, never a bridge receipt.
   const raw = {
-    status: 'bridge_filled', bridge, zid: 'sim-007x-route-03', failure: null,
+    status: 'bridge_filled', bridge, zid: id === 'xbridge' ? xbridgeRef : 'sim-007x-route-03', failure: null,
     transactions: linked ? [origin, dest, other] : [origin, other],
     steps: [
       { type: 'bridge', bridge, originChainId: 8453, destinationChainId: 42161,
@@ -68,7 +70,7 @@ async function destinationCase(id: 'destination' | 'unrelated' | 'contradictory'
       { type: 'swap', chainId: 42161, transactions: [other] },
     ],
   }
-  const { decision, destination } = await checkTransfer(ref, {
+  const { observation, decision, destination } = await checkTransfer(ref, {
     apiKey, rpcUrl, fetch: simulator(raw, id === 'contradictory'),
     destination: { chainId: 42161, token, recipient, bridge,
       ...(id === 'provider-only' ? {} : { rpcUrl: destinationUrl }) },
@@ -78,9 +80,15 @@ async function destinationCase(id: 'destination' | 'unrelated' | 'contradictory'
     unrelated: 'The only Arbitrum hash belongs to a swap. The bridge step has no destination hash.',
     contradictory: 'The destination transaction succeeded, but its token transfer names a different recipient.',
     destination: 'Simulated RPC evidence matches the bridge leg, network, token, recipient and amount. The separate swap is ignored.',
+    xbridge: 'A later check matched the xBridge delivery against the simulated Arbitrum receipt and recipient. No second payment was sent.',
   }[id]
   if (destination.status !== 'matched') return answer(id, decision, note)
-  if (destination.txHash !== dest.txHash || destination.settledBuyAmount !== baseUnits || id !== 'destination') {
+  if (history) {
+    const final = evaluate([...history, { kind: 'status', at: 7000, ...observation }])
+    if (final.state !== decision.state || final.submissions !== 1) throw new Error('Invalid recovery history')
+  }
+  if (destination.txHash !== dest.txHash || destination.settledBuyAmount !== baseUnits
+      || (id !== 'destination' && id !== 'xbridge')) {
     throw new Error('Unexpected sample settlement')
   }
   return answer(id, decision, note, {
@@ -89,7 +97,7 @@ async function destinationCase(id: 'destination' | 'unrelated' | 'contradictory'
   })
 }
 
-export async function recoveryCase(id: RecoveryId) {
+export async function recoveryCase(id: RecoveryId, outcome?: 'delivered' | 'failed') {
   if (id === 'destination' || id === 'unrelated' || id === 'provider-only' || id === 'contradictory') {
     return destinationCase(id)
   }
@@ -116,8 +124,14 @@ export async function recoveryCase(id: RecoveryId) {
       return answer(id, evaluate(events), 'An Arbitrum Bridge retry was followed by a permanent failure. Automatic tracking has stopped.')
     case 'xbridge':
       // 0x does not expose a unique rejection flag. A rejection can still look like manual recovery.
-      await observe({ bridge: 'xbridge', zid: 'sim-007x-xbridge-02', failure: { status: 'manual_action_required', reason: 'internal' } })
-      return answer(id, evaluate(events), 'A rejected xBridge message can keep this status. Only support can clarify the outcome.')
+      await observe({ bridge: 'xbridge', zid: xbridgeRef, failure: { status: 'manual_action_required', reason: 'internal' } })
+      if (outcome === 'delivered') return destinationCase(id, events)
+      if (outcome === 'failed') {
+        // This update omits the reference. Preserve the last one for this same transfer.
+        await observe({ bridge: 'xbridge', failure: { status: 'failed', reason: 'internal' } })
+        return answer(id, evaluate(events), 'The next simulated status reports permanent failure. Tracking has stopped.')
+      }
+      return answer(id, evaluate(events), 'xBridge may still deliver or reject the message. Check the original transfer again and keep the support reference.')
     case 'ambiguous':
       await observe({ zid: 'sim-007x-unknown-04', failure: manual })
       return answer(id, evaluate(events), 'The provider did not identify the bridge. This status alone cannot confirm a retry.')

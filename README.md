@@ -77,7 +77,7 @@ sequenceDiagram
     end
 ```
 
-To investigate a different outcome, open the [incident desk](https://007x-frontend.vercel.app/#incident). Select **Second Chance** and compare steps 7 and 8. The transfer goes from retrying to delivered. The report keeps the event that explains why the retry happened.
+To investigate a different outcome, open the [incident desk](https://007x-frontend.vercel.app/#incident). Select **Second Chance** and compare steps 7 and 8. The transfer goes from retrying to delivered. The report keeps the event that explains why the retry happened. If the optional audit is busy, the desk still offers a plain diagnosis. [Compare the paired responses](docs/diagnosis.json).
 
 | Explore a sample directly | What the evidence shows |
 | --- | --- |
@@ -99,7 +99,7 @@ npm test
 PORT=4100 npm start
 ```
 
-In a second terminal, use curl and jq to compare a pending retry with its final outcome. All three POST routes accept the raw journal object from the browser export.
+In a second terminal, use curl and jq to compare a pending retry with its final outcome. All four POST routes accept the raw journal object from the browser export.
 
 ```sh
 API=http://127.0.0.1:4100
@@ -116,15 +116,19 @@ Expect one submission, a null receipt at step 7 and 250,000 simulated USDC on Ar
 
 ### Diagnose the incident and audit the report
 
-Why did the destination need a retry? Send the same journal to `POST /v1/incidents` without query parameters. To investigate an earlier point, send the journal from a replay through that event.
+Why did the destination need a retry? Send the same journal to `POST /v1/diagnose` without query parameters. To investigate an earlier point, send the journal from a replay through that event. Request a qubi audit separately with `POST /v1/incidents`.
 
 ```sh
+curl -fsS "$API/v1/diagnose" -H 'Content-Type: application/json' --data-binary "$journal" |
+  jq '{requestId, diagnosis: .report.diagnosis, receipt: .report.receipt, sha256}'
 curl -fsS "$API/v1/incidents" -H 'Content-Type: application/json' --data-binary "$journal" |
   jq '{requestId, diagnosis: .report.diagnosis, state: .report.decision.state,
        metrics: .report.metrics, sha256, audit}'
 ```
 
 The completed retry still points to `destination_gas` at event 7, even though event 8 shows `delivered`. The metrics use the simulated clock. The digest and qubi audit cover the compact UTF-8 serialization of `report`, including the journal, decision, receipt, diagnosis and metrics. The request ID and audit summary sit outside those bytes. Compare `sha256` with a local hash of `JSON.stringify(report)`. The journal-only digest from `/v1/inspect` covers different data.
+
+**Audit unavailable?** Send the same journal immediately to `/v1/diagnose`. It returns the complete report and SHA-256 without loading the audit adapter or consuming a slot. For a 429 wait the number of seconds in `Retry-After` before another audit. A 503 means the audit could not finish. Preserve the diagnosis and skip any verification claim. [Reproduce both cases](docs/incident.md#work-through-a-busy-or-unavailable-audit).
 
 ### Follow a request through the service
 
@@ -144,7 +148,7 @@ flowchart TB
 
     subgraph READ["02 · Built-in data"]
         direction TB
-        INFO["GET / · GET /openapi.json<br/>GET /v1/scenarios<br/>GET /health"]
+        INFO["GET / · GET /openapi.json<br/>GET /v1/scenarios<br/>GET /health · GET /v1/proofs/v14"]
         INFO --> INDEX["Guide, schema, mission list<br/>or Rust engine readiness"]
         GET["GET /v1/replay/:id"] --> PICK{"Known mission?"}
         PICK -.->|No| MISSING["404 · Unknown scenario"]
@@ -153,7 +157,7 @@ flowchart TB
 
     subgraph INPUT["03 · Submitted evidence"]
         direction TB
-        POST["POST /v1/inspect<br/>POST /v1/qubi<br/>POST /v1/incidents"]
+        POST["POST /v1/inspect<br/>POST /v1/qubi<br/>POST /v1/diagnose · POST /v1/incidents"]
         POST --> BODY["Uncompressed JSON<br/>64 KiB · five seconds"]
         BODY -.-> LIMIT["408 · Body timeout<br/>413 · Too large<br/>415 · Unsupported format"]
         BODY --> JSONDATA["Decode UTF-8<br/>Parse JSON"]
@@ -176,6 +180,8 @@ flowchart TB
         RUST --> COUNT["Count origin submissions<br/>Require exactly one"]
         COUNT --> RECEIPT["SDK derives receipt<br/>or null while pending"]
         RECEIPT --> REPORT["200 · Replay report<br/>Journal, decision and SHA-256"]
+        INCIDENT["SDK investigate<br/>Build report with cause and timings"]
+        INCIDENT -->|diagnose| PLAIN["200 · Full diagnosis and SHA-256"]
     end
 
     subgraph AUDIT["05 · qubi audit in one server process"]
@@ -183,9 +189,9 @@ flowchart TB
         BUDGET["60 audits per rolling minute<br/>Shared per instance"]
         BUDGET -.-> BUSY["429 · Retry-After"]
         BUDGET -->|qubi| JOURNAL["Use validated journal"]
-        BUDGET -->|incidents| INCIDENT["SDK investigate<br/>Build report with cause and timings"]
         JOURNAL --> KEYS["Fresh ephemeral keys<br/>ML-DSA-65 · ML-KEM-768"]
-        INCIDENT --> KEYS
+        BUDGET -->|incidents| KEYS
+        KEYS -.-> UNAVAILABLE["503 · Audit unavailable"]
         KEYS --> SEAL["Sign approval, seal record<br/>and pin batch digest"]
         SEAL --> OPEN["Audit one item and recipient<br/>Recover the approved bytes"]
         OPEN --> ALTER["Change one ciphertext byte<br/>Require rejection"]
@@ -194,7 +200,9 @@ flowchart TB
 
     READ -->|Replay| ENGINE
     INPUT -->|Inspect| ENGINE
-    INPUT -->|Journal or incident audit| AUDIT
+    INPUT -->|Diagnose or investigate| INCIDENT
+    INPUT -->|Journal audit| BUDGET
+    INCIDENT -->|Optional incident audit| BUDGET
 
     subgraph TRACE["06 · Response and observability"]
         direction TB
@@ -213,8 +221,8 @@ flowchart TB
     classDef success fill:#103d3c,stroke:#50c9b0,color:#e0fff7
     classDef fault fill:#482939,stroke:#dc849b,color:#fff3f7
     class INFO,GET,POST,RUST,VALIDATE,INCIDENT,KEYS endpoint
-    class INDEX,REPORT,SUMMARY,LOG success
-    class REJECT,MISSING,LIMIT,MALFORMED,INVALID,STEPERR,BUSY,FAILURE fault
+    class INDEX,REPORT,SUMMARY,LOG,PLAIN success
+    class REJECT,MISSING,LIMIT,MALFORMED,INVALID,STEPERR,BUSY,UNAVAILABLE,FAILURE fault
 ```
 
 `GET /v1/scenarios` lists fixtures. `GET /v1/replay/:id` and `POST /v1/inspect` accept one optional `step`, counting from 1. Inspection validates every supplied event before selecting the prefix. The response derives its receipt and hash only from the selected events. Compare SHA-256 values for the same reconstructed journal and step.
@@ -247,17 +255,22 @@ sequenceDiagram
     S-->>A: Validated journal or error
     alt Inconsistent simulation evidence
         A-->>C: 422 INVALID_JOURNAL
+    else POST /v1/diagnose
+        A->>S: Investigate the journal
+        S-->>A: Report with cause, evidence step and timings
+        A-->>C: 200 Report and SHA-256
     else Shared audit budget exhausted
         A-->>C: 429 RATE_LIMITED with Retry-After
     else Valid journal and available slot
-        A->>A: Reserve one audit slot
         alt POST /v1/incidents
             A->>S: investigate the full journal
             S->>R: Evaluate the transfer
             R-->>S: Current decision
             S-->>A: Report with cause, evidence step and timings
+            A->>A: Reserve one audit slot
             A->>V: Protect the incident report
         else POST /v1/qubi
+            A->>A: Reserve one audit slot
             A->>V: Protect the reconstructed journal
         end
         V->>Q: Generate owner and recipient keys
@@ -268,13 +281,13 @@ sequenceDiagram
         Q-->>V: Recovered bytes
         alt Audit coverage or original bytes differ
             V-->>A: Raise verification error
-            A-->>C: 500 INTERNAL_ERROR with request ID
+            A-->>C: 503 AUDIT_UNAVAILABLE with request ID
         else Original matches byte for byte
             V->>Q: Open a one-byte alteration with the same digest
             alt Changed batch opens
                 Q-->>V: Unexpected acceptance
                 V-->>A: Raise verification error
-                A-->>C: 500 INTERNAL_ERROR with request ID
+                A-->>C: 503 AUDIT_UNAVAILABLE with request ID
             else Changed batch is rejected
                 Q-->>V: Reject the changed copy
                 V-->>A: Verification results, key types, sizes and digest
@@ -287,6 +300,22 @@ sequenceDiagram
 The [audit adapter](src/qubi.ts) uses the research-alpha [qubi SDK 0.1.2](https://www.npmjs.com/package/@qubi-protocol/sdk/v/0.1.2). It checks the generated key types and reports them in `algorithms.signature` (**ML-DSA-65**) and `algorithms.encapsulation` (**ML-KEM-768**). Fresh keys and sealing randomness change `acceptedDigest` across requests. SHA-256 stays stable for identical plaintext bytes.
 
 **Scope.** This post-quantum experiment checks journal or report delivery within one server process. It provides no public proof, blockchain signature protection or settlement guarantee. Send synthetic data only. The application keeps no journal history and returns no keys or ciphertext. Both `/v1/qubi` and `/v1/incidents` draw from the same 60 audit slots per rolling minute per instance. Honor `Retry-After` when the budget is exhausted.
+
+### Verify the archived qubi proof
+
+[Read the public result](https://007x-backend.vercel.app/v1/proofs/v14) · [Check the committed result](src/v14.json) · [See the pinned source and inputs](https://github.com/qubi-protocol/protocol/tree/1dfb060e777ef41011745008b9a9222dc17c20a6/research/v14)
+
+The [backend CI job](.github/workflows/verify.yml) builds the native verifier from the pinned research commit with its locked Cargo dependencies. The verifier checks the archived guest image and two receipts. For each receipt the original public statement passes and a different signed statement fails. No proving or native replay runs during diagnosis.
+
+Run the [same verification](scripts/replay-proof.mjs) from this checkout with Node 26, Rust 1.96.0, Git, tar and a POSIX shell.
+
+```sh
+node scripts/replay-proof.mjs
+```
+
+The command fails if the verified result differs from `src/v14.json`. It checks the file hashes in the pinned archive, records SHA-256 over each decoded proof and receipt file, and hashes the compact JSON of the primary and alternate objects in original key order. The public result also identifies the verifier sources, dependency lockfile, guest ELF, image ID and complete public input. The platform-specific executable digest and compiler details appear separately in the CI summary and the `qubi-v14-verification` artifact.
+
+The statement concerns archived research inputs. The explicit `incidentReportSha256: null` means this verification makes no public proof claim for any 007X incident. A live qubi audit performs a fresh round trip on a journal or a report.
 
 ### Maintain the service
 

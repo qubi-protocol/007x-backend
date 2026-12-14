@@ -18,5 +18,38 @@ jobs:
         with:
           node-version: '26'
           cache: npm
+      - name: Authenticate the GitHub signature before installation
+        run: node scripts/verify-release.mjs vendor src/release.lock.json
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: npm ci --ignore-scripts
+      - name: Match installed SDK files and loaded engine bytes to the signed release
+        run: node scripts/verify-release.mjs vendor src/release.lock.json --installed
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: npm test
+  archive:
+    name: Verify archived qubi V14 receipts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: '1.96.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26'
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Accept the primary statements and reject the alternates using the pinned native verifier
+        run: |
+          node scripts/replay-proof.mjs --result "$RUNNER_TEMP/v14-result.json"
+          echo '### Archived qubi V14 verification' >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' "$RUNNER_TEMP/v14-result.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: qubi-v14-verification
+          path: ${{ runner.temp }}/v14-result.json
+          if-no-files-found: error
+          retention-days: 30

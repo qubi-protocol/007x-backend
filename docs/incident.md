@@ -48,6 +48,35 @@ curl -fsS "$API/v1/replay/retry" | jq '.journal' |
 
 The [Express handler](../src/index.ts) creates a fresh `X-Request-ID` matching the JSON `requestId` for each request. A local step 7 example was `6978c3a6-c681-4e36-bcc4-fc01e8e36170`. Unexpected server failures emit `engine_error` with that request's ID. Search the server logs for this ID. Each completed request emits a JSON record with an operation, HTTP status and elapsed milliseconds. Replay and inspection also report the scenario, number of steps and decision state. Payloads, raw URLs and keys stay out of these records. These logs cover the HTTP service only. The journal is the client event trace.
 
+## Work through a busy or unavailable audit
+
+Submit the raw journal to `POST /v1/diagnose`. This path validates the complete simulation and returns a report without importing the qubi adapter. Use `POST /v1/incidents` for the optional audit. The same journal produces the same report digest on both routes.
+
+```sh
+API=https://007x-backend.vercel.app
+journal=$(curl -fsS "$API/v1/replay/retry" | jq -c '.journal')
+for route in diagnose incidents; do
+  curl -sS "$API/v1/$route" -H 'Content-Type: application/json' --data-binary "$journal" |
+    jq '{requestId, sha256, error, cause: .report.diagnosis.code, evidence: .report.diagnosis.evidenceStep, state: .report.decision.state, receipt: .report.receipt, audit: .audit.verified}'
+done
+```
+
+The [captured pairs](diagnosis.json) use loopback HTTP and the complete synthetic retry journal. Every successful diagnosis shows `destination_gas` at step 7 and delivery at step 8. The source journal and the complete report are included in the file.
+
+| Test condition | Audit outcome | Plain diagnosis using the same journal |
+| --- | --- | --- |
+| First request with one audit slot | 200, verified | 200, identical report and SHA-256 |
+| Slot exhausted | 429, `Retry-After` in seconds | 200 immediately, identical report and SHA-256 |
+| Audit adapter throws an exception | 503, `AUDIT_UNAVAILABLE` | 200 immediately, identical report and SHA-256 |
+
+Run the [isolated drill](../scripts/check-diagnosis.mjs) after `npm ci` and `npm run build`. It opens ephemeral loopback servers, checks the captured report against the SDK and recreates both failure conditions. Request IDs and sealed batch digests vary with each run.
+
+```sh
+node scripts/check-diagnosis.mjs
+```
+
+The [HTTP tests](../test/http.test.mjs) also check step 7 before the receipt exists. The production cap is 60 audits per rolling minute per instance. A preview deployment can use `AUDIT_LIMIT` from 1 to 59 to exercise throttling with fewer requests. This budget protects admission to the audit operation. It does not isolate CPU resources or impose a fleet-wide quota.
+
 ## Check local response time
 
 ```sh

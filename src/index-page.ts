@@ -35,6 +35,7 @@ footer{border-top:1px solid #373646;margin-top:42px;padding-top:16px;color:#a3a2
 <div class="row"><b>GET</b><a href="/v1/replay/refund"><code>/v1/replay/refund</code></a><span>WETH in, USDC refunded</span></div>
 <div class="row"><b>GET</b><a href="/v1/replay/retry?step=7"><code>/v1/replay/retry?step=7</code></a><span>Destination retry pending</span></div>
 <div class="row"><b>POST</b><code>/v1/inspect</code><span>Validate a journal export</span></div>
+<div class="row"><b>POST</b><code>/v1/diagnose</code><span>Full report, no audit required</span></div>
 <div class="row"><b>POST</b><code>/v1/incidents</code><span>Diagnose a transfer and audit the report</span></div>
 <div class="row"><b>POST</b><code>/v1/qubi</code><span>Seal, audit and open with qubi</span></div>
 <h2>Check the same evidence</h2>
@@ -43,12 +44,12 @@ footer{border-top:1px solid #373646;margin-top:42px;padding-top:16px;color:#a3a2
   curl -fsS "$API/v1/inspect" \\
     -H 'Content-Type: application/json' --data-binary @-</code></pre>
 <h2>Investigate a transfer</h2>
-<p><a href="https://007x-frontend.vercel.app/#incident">Open the incident demo</a> or send a simulation journal to <code>/v1/incidents</code> without query parameters. At step 7, the retry scenario records a destination gas failure. Step 8 confirms delivery. The report retains the cause and the event that explains it.</p>
+<p><a href="https://007x-frontend.vercel.app/#incident">Open the incident demo</a> or send a simulation journal to <code>/v1/diagnose</code> without query parameters. At step 7, the retry scenario records a destination gas failure. Step 8 confirms delivery. The report retains the cause and the event that explains it.</p>
 <pre><code>curl -fsS "$API/v1/replay/retry" | jq '.journal' |
-  curl -fsS "$API/v1/incidents" \\
+  curl -fsS "$API/v1/diagnose" \\
     -H 'Content-Type: application/json' --data-binary @- |
-  jq '{diagnosis: .report.diagnosis, metrics: .report.metrics, sha256, audit}'</code></pre>
-<p>The digest and qubi audit cover the complete report, including the journal, decision, receipt, diagnosis and simulated timings. The request ID stays outside the report.</p>
+  jq '{diagnosis: .report.diagnosis, receipt: .report.receipt, sha256}'</code></pre>
+<p>For an optional qubi audit send the same journal to <code>/v1/incidents</code>. The report and SHA-256 stay identical. If the audit returns 429 or 503, use <code>/v1/diagnose</code> immediately. Wait for <code>Retry-After</code> before retrying a throttled audit.</p>
 <h2>Post-quantum journal check</h2>
 <p>Send the same journal to <code>/v1/qubi</code> or <a href="https://007x-frontend.vercel.app/#qubi">run the audit in your browser</a>. The qubi research SDK uses <a href="https://csrc.nist.gov/pubs/fips/204/final">ML-DSA-65</a> to sign the inventory and <a href="https://csrc.nist.gov/pubs/fips/203/final">ML-KEM-768</a> to establish a secret for the recipient.</p>
 <p>One server process generates fresh keys, seals the journal, checks the recovered bytes and rejects a one-byte change. The response reports the key types and results. Keys and ciphertext stay on the server. This test covers journal delivery only. It provides no proof about a wallet, bridge or chain.</p>
@@ -57,5 +58,8 @@ footer{border-top:1px solid #373646;margin-top:42px;padding-top:16px;color:#a3a2
     -H 'Content-Type: application/json' --data-binary @- |
   jq '{algorithms, verified, tamperRejected, plaintextBytes, sealedBytes}'</code></pre>
 <p>Use synthetic data only. Requests are limited to 64 KiB. Both audit routes share a limit of 60 requests per rolling minute per instance. The application keeps no journal history.</p>
+<h2>Archived proof replay</h2>
+<div class="row"><b>GET</b><a href="/v1/proofs/v14"><code>/v1/proofs/v14</code></a><span>Read the archived verifier result</span></div>
+<p>Backend CI replays two qubi V14 receipts. Each passes for the original statement and fails for an alternate statement. This evidence covers the archived inputs only. No live 007X incident has a public proof here.</p>
 <footer><a href="/openapi.json">OpenAPI 3.1</a><a href="/health">Engine health</a><a href="https://github.com/qubi-protocol/007x-backend">Source</a><span>007X / Simulation</span></footer>
 </main></body></html>`
