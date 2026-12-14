@@ -1,6 +1,6 @@
 {
   "name": "007x-backend",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "HTTP API for replaying synthetic 007X transfer journals through the Rust recovery engine",

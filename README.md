@@ -8,6 +8,23 @@
 
 **[Launch the interactive demo](https://007x-frontend.vercel.app/)** · [Investigate an incident](https://007x-frontend.vercel.app/#incident) · [Try qubi](https://007x-frontend.vercel.app/#qubi) · [Open the API](https://007x-backend.vercel.app/) · [OpenAPI 3.1](https://007x-backend.vercel.app/openapi.json) · [Incident walkthrough](docs/incident.md)
 
+## When recovery fails
+
+[Read the permanent failure response](https://007x-backend.vercel.app/v1/recovery/failed) or [try all ten wallet cases](https://007x-frontend.vercel.app/recovery). These examples use fixed, synthetic provider and RPC responses. A support reference belongs to 0x. A request ID belongs to one HTTP call.
+
+`GET /v1/recovery/{id}` runs the SDK against a fixed example. No caller can supply a chain endpoint, transaction or credentials. Use `decision.terminal` to distinguish a permanent failure from an open support case. Only `polling: true` calls for another automatic check. The SHA-256 covers compact JSON of `id`, `decision`, `receipt`, `walletText`, `evidence` and `polling`, in order.
+
+| Choose an ID | What to check |
+| --- | --- |
+| `failed` | A retry ends in permanent failure. The latest `decision.zid` survives, one submission remains, and no receipt appears. |
+| `refund-incomplete` | The refund amount is missing, so review stays open. |
+| `stargate`, `delivered` | The two steps of the original successful retry example. |
+| `xbridge`, `ambiguous` | An unresolved xBridge case goes to support. An unidentified bridge goes to review. |
+| `destination` | Only a match to the simulated bridge leg and RPC transfer log produces this sample receipt. |
+| `unrelated`, `contradictory`, `provider-only` | A swap hash, a different recipient or a provider assertion alone cannot establish delivery. |
+
+[Full HTTP contract](https://007x-backend.vercel.app/openapi.json) · [Fixtures and calls to the SDK](src/recovery.ts) · [Regression tests](test/http.test.mjs)
+
 ## Try it without code
 
 1. Open **The Missing Million** in the demo. Start the mission and choose **Kill connection** while the transfer is moving.

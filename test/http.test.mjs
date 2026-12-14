@@ -272,3 +272,57 @@ test('completed request telemetry correlates a retry without recording the journ
     assert.doesNotMatch(JSON.stringify(line), /step=|0x|quoteId|originTxHash|transactions/)
   } finally { instance.close() }
 })
+
+test('failed retry stops polling and gives the provider reference instead of the HTTP ID', async () => {
+  const {data} = await api('/v1/recovery/failed')
+  assert.deepEqual([data.decision.state,data.decision.action,data.decision.terminal,data.polling], ['failed','support',true,false])
+  assert.equal(data.decision.zid, 'sim-007x-arb-01')
+  assert.equal(data.decision.bridge, 'arbitrum_bridge')
+  assert.equal(data.receipt, null)
+  assert.equal(data.decision.submissions, 1)
+  assert.match(data.walletText, /Do not send again.*0x support.*sim-007x-arb-01/)
+  assert.ok(!data.walletText.includes(data.requestId))
+  const again = (await api('/v1/recovery/failed')).data
+  assert.notEqual(again.requestId, data.requestId)
+  assert.equal(again.sha256,data.sha256)
+})
+
+test('every published recovery answer agrees with the SDK, submission count and digest', async () => {
+  const schema = await (await fetch(server.origin + '/openapi.json')).json()
+  const ids = schema.paths['/v1/recovery/{id}'].get.parameters[0].schema.enum
+  assert.equal(ids.length,10)
+  const expected = {
+    failed: ['failed','support',true,false],
+    'refund-incomplete': ['review','review',false,false],
+    stargate: ['retrying','poll',false,false],
+    xbridge: ['support','support',false,false],
+    ambiguous: ['review','review',false,false],
+    delivered: ['delivered','done',true,true],
+    destination: ['delivered','done',true,true],
+    unrelated: ['review','review',false,false],
+    contradictory: ['review','review',false,false],
+    'provider-only': ['review','review',false,false],
+  }
+  for (const id of ids) {
+    const {data} = await api('/v1/recovery/'+id)
+    const {requestId, mode, sha256: digest, ...report} = data
+    const {decision:d,receipt:r} = report
+    assert.equal(mode,'simulation')
+    assert.equal(report.id,id)
+    assert.equal(digest,sha256(report))
+    assert.equal(report.polling,d.action==='poll')
+    assert.equal(d.submissions,1)
+    assert.deepEqual([d.state,d.action,d.terminal,Boolean(r)],expected[id],id)
+    if (r) {
+      assert.equal(r.txHash, '0x'+'b703'.repeat(16))
+      assert.equal(r.amount,'250000')
+    }
+    if(id==='stargate') assert.match(report.walletText,/0x is retrying/)
+    else assert.doesNotMatch(report.walletText,/0x is retrying/)
+    if(id==='xbridge') assert.match(report.walletText,/0x support.*sim-007x-xbridge-02/)
+    if(id==='delivered'||id==='stargate') assert.deepEqual(d,inspect(replay('retry'),id==='delivered'?8:7))
+  }
+  await api('/v1/recovery/unknown',undefined,404)
+  await api('/v1/recovery/failed?step=7',undefined,400)
+  await api('/v1/recovery/failed',{method:'POST'},405)
+})

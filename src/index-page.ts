@@ -23,6 +23,11 @@ footer{border-top:1px solid #373646;margin-top:42px;padding-top:16px;color:#a3a2
 <header><strong>007<i>X</i></strong><span>RECOVERY API &nbsp;/&nbsp; V1</span></header>
 <h1>Replay the<br>interruption<i>.</i></h1>
 <p>See how one cross-chain transfer moves from a lost connection to a confirmed outcome. The Rust engine reads synthetic journals. No wallet, API key or real funds are involved.</p>
+<h2>When recovery fails</h2>
+<p>Stop polling on permanent failure. Share the provider’s <code>decision.zid</code> with 0x support. The HTTP request ID identifies only this API call. All ten <a href="https://007x-frontend.vercel.app/recovery">wallet examples</a> use simulated evidence.</p>
+<div class="row"><b>GET</b><a href="/v1/recovery/failed"><code>/v1/recovery/failed</code></a><span>Permanent failure after a retry</span></div>
+<div class="row"><b>GET</b><a href="/v1/recovery/xbridge"><code>/v1/recovery/xbridge</code></a><span>Unresolved delivery</span></div>
+<div class="row"><b>GET</b><a href="/v1/recovery/unrelated"><code>/v1/recovery/unrelated</code></a><span>Transaction on a different leg</span></div>
 <h2>Try a replay</h2>
 <div class="row"><b>GET</b><a href="/v1/scenarios"><code>/v1/scenarios</code></a><span>Explore three scenarios</span></div>
 <div class="row"><b>GET</b><a href="/v1/replay/million?step=3"><code>/v1/replay/million?step=3</code></a><span>Connection lost</span></div>

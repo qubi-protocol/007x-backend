@@ -6,6 +6,7 @@ import {
 import { documentation } from './index-page.js'
 import { openapi } from './openapi.js'
 import { verifyWithQubi } from './qubi.js'
+import { cases, recoveryCase } from './recovery.js'
 
 const limit = 65_536
 const mode = 'simulation'
@@ -48,7 +49,7 @@ function parseJournal(body: unknown): Journal {
   }
 }
 
-function digest(record: Journal | IncidentReport) {
+function digest(record: Journal | IncidentReport | Awaited<ReturnType<typeof recoveryCase>>) {
   return createHash('sha256').update(JSON.stringify(record)).digest('hex')
 }
 
@@ -144,6 +145,13 @@ export function createApp(
     })
   })
   app.get('/v1/scenarios', (_req, res) => res.json({ requestId: res.locals.requestId, mode, scenarios }))
+  app.get('/v1/recovery/:id', async (req, res) => {
+    const id = cases.find(value => value === req.params.id)
+    if (!id) throw new ApiError(404, 'CASE_NOT_FOUND', 'Choose a recovery case from /openapi.json.')
+    const sample = await recoveryCase(id)
+    res.locals.outcome = { scenario: id, state: sample.decision.state }
+    res.json({ requestId: res.locals.requestId, mode, ...sample, sha256: digest(sample) })
+  })
   app.get('/v1/replay/:id', (req, res) => {
     const scenario = scenarios.find(item => item.id === req.params.id)
     if (!scenario) throw new ApiError(404, 'SCENARIO_NOT_FOUND', 'Choose an ID from /v1/scenarios.')
@@ -191,7 +199,7 @@ export function createApp(
     },
   )
 
-  app.all(['/', '/openapi.json', '/health', '/v1/scenarios', '/v1/replay/:id', ...postRoutes], (req, res) => {
+  app.all(['/', '/openapi.json', '/health', '/v1/scenarios', '/v1/replay/:id', '/v1/recovery/:id', ...postRoutes], (req, res) => {
     res.set('Allow', postOperation(req) ? 'POST, OPTIONS' : 'GET, HEAD, OPTIONS')
     throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Check the HTTP method in /openapi.json.')
   })

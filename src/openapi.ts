@@ -1,4 +1,5 @@
 import { createJournal, scenarios } from '@qubi-protocol/007x'
+import { cases } from './recovery.js'
 
 const ref = (name: string) => ({ $ref: '#/components/schemas/' + name })
 const object = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({
@@ -58,7 +59,7 @@ const auditErrors = {
 export const openapi = {
   openapi: '3.1.0',
   info: {
-    title: '007X Recovery API', version: '1.0.0',
+    title: '007X Recovery API', version: '1.1.0',
     description: 'Read-only synthetic replay. No live transfers, credentials, or stored journals. Compare the reconstructed journal digest with the CLI.',
   },
   servers: [{ url: '/' }],
@@ -70,6 +71,14 @@ export const openapi = {
     '/v1/scenarios': { get: {
       summary: 'List simulation routes and quoted amounts', operationId: 'listScenarios',
       responses: { 200: response('Scenarios', 'Available scenarios'), ...errors },
+    } },
+    '/v1/recovery/{id}': { get: {
+      summary: 'Inspect a simulated wallet decision, starting with permanent failure',
+      description: 'All observations are synthetic. Poll only when polling is true. A support action can be terminal (failed) or unresolved (support). The 0x support reference is decision.zid. The digest covers compact JSON of id, decision, receipt, walletText, evidence and polling in that order.',
+      operationId: 'getRecoveryCase',
+      parameters: [{ in: 'path', name: 'id', required: true, schema: strings(...cases), example: 'failed' }],
+      responses: { 200: response('RecoveryCase', 'Simulated observation and guidance'),
+        404: response('Error', 'Unknown recovery case'), ...errors },
     } },
     '/v1/replay/{id}': { get: {
       summary: 'Replay a scenario through an optional step', operationId: 'replayScenario',
@@ -126,7 +135,7 @@ export const openapi = {
         object({
           kind: { const: 'status' }, at: integer,
           status: strings('origin_tx_pending', 'origin_tx_confirmed', 'bridge_pending', 'bridge_filled', 'bridge_failed'),
-          txHash, settledBuyAmount: amount, failure: ref('Failure'),
+          txHash, settledBuyAmount: amount, failure: ref('Failure'), bridge: text, zid: text,
         }, ['kind', 'at', 'status']),
       ] },
       Failure: object({
@@ -136,9 +145,14 @@ export const openapi = {
         }),
       }, ['status', 'reason']),
       Decision: object({
-        state: strings('submitted', 'confirmed', 'bridging', 'disconnected', 'refunding', 'refunded', 'retrying', 'delivered'),
-        action: strings('poll', 'reconnect', 'done'), terminal: { type: 'boolean' },
-        submissions: { const: 1 }, reason: text,
+        state: strings('submitted', 'confirmed', 'bridging', 'disconnected', 'refunding', 'refunded', 'retrying', 'delivered', 'failed', 'support', 'review', 'unknown'),
+        action: strings('poll', 'reconnect', 'done', 'support', 'review'), terminal: { type: 'boolean' },
+        submissions: { const: 1 }, reason: text, bridge: text, zid: text,
+      }, ['state', 'action', 'terminal', 'submissions', 'reason']),
+      RecoveryCase: object({
+        ...context, id: strings(...cases), decision: ref('Decision'),
+        receipt: { oneOf: [ref('Receipt'), { type: 'null' }] },
+        walletText: text, evidence: text, polling: { type: 'boolean' }, sha256,
       }),
       Receipt: object({ chain: text, chainId: integer, token: text, amount: decimal, txHash }),
       Audit: object({ ...context, sha256, ...auditFields }),
