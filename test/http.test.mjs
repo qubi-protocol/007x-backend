@@ -1,0 +1,197 @@
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { request } from 'node:http'
+import { createJournal, disconnect, inspect, replay, receipt, scenarios } from '@qubi-protocol/007x'
+import app, { createApp } from '../dist/index.js'
+
+async function listen(instance) {
+  const server = instance.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return {
+    origin: 'http://127.0.0.1:' + server.address().port,
+    close: () => {
+      server.close()
+      server.closeAllConnections()
+    },
+  }
+}
+
+let server
+before(async () => { server = await listen(app) })
+after(() => server?.close())
+
+function sha256(journal) {
+  return createHash('sha256').update(JSON.stringify(journal)).digest('hex')
+}
+
+async function api(path, params, expected = 200, base = server.origin) {
+  const response = await fetch(base + path, params)
+  const data = await response.json()
+  assert.equal(response.status, expected, JSON.stringify(data))
+  assert.match(data.requestId, /^[\da-f-]{36}$/)
+  assert.equal(response.headers.get('x-request-id'), data.requestId)
+  assert.equal(response.headers.get('access-control-allow-origin'), '*')
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.equal(response.headers.has('x-powered-by'), false)
+  if (expected === 200) assert.equal(data.mode, 'simulation')
+  return { data, headers: response.headers }
+}
+
+function post(body, extraHeaders = {}) {
+  return { method: 'POST', headers: { 'content-type': 'application/json', ...extraHeaders }, body }
+}
+
+test('docs, OpenAPI and engine readiness represent the actual routes', async () => {
+  const index = await fetch(server.origin)
+  assert.match(index.headers.get('content-type'), /text\/html/)
+  const html = await index.text()
+  const schema = await (await fetch(server.origin + '/openapi.json')).json()
+  assert.equal(schema.openapi, '3.1.0')
+  for (const url of ['/health', '/v1/scenarios', '/v1/replay/{id}', '/v1/inspect', '/v1/qubi']) {
+    assert.ok(schema.paths[url])
+    assert.ok(html.includes(url.replace('{id}', 'million')))
+  }
+  const { data } = await api('/health')
+  assert.equal(data.status, 'ok')
+  assert.equal(data.engine, 'rust-wasm')
+  const listing = (await api('/v1/scenarios')).data
+  assert.deepEqual(listing.scenarios, scenarios)
+  assert.notEqual(listing.requestId, data.requestId)
+})
+
+test('preflight permits JSON POST without enabling credentials', async () => {
+  const response = await fetch(server.origin + '/v1/qubi', {
+    method: 'OPTIONS', headers: {
+      origin: 'https://example.org', 'access-control-request-method': 'POST',
+      'access-control-request-headers': 'content-type',
+    },
+  })
+  assert.equal(response.status, 204)
+  assert.equal(response.headers.get('access-control-allow-origin'), '*')
+  assert.equal(response.headers.has('access-control-allow-credentials'), false)
+  assert.match(response.headers.get('access-control-allow-methods'), /POST/)
+  assert.match(response.headers.get('access-control-allow-headers'), /Content-Type/)
+})
+
+for (const { id } of scenarios) {
+  test(id + ' replay, step scrubbing and POST inspection agree with the vendored SDK', async () => {
+    const journal = replay(id)
+    const full = (await api('/v1/replay/' + id)).data
+    assert.equal(full.sha256, sha256(journal))
+    assert.deepEqual(full.receipt, receipt(journal))
+    for (let step = 1; step <= journal.events.length; step++) {
+      const { data } = await api('/v1/replay/' + id + '?step=' + step)
+      const submitted = (await api('/v1/inspect?step=' + step, post(JSON.stringify(journal, null, 2)))).data
+      assert.deepEqual(data.decision, inspect(journal, step))
+      assert.equal(data.submissions, 1)
+      assert.equal(data.eventCount, step)
+      assert.deepEqual(data.journal.events, journal.events.slice(0, step))
+      assert.equal(data.sha256, sha256(data.journal))
+      assert.deepEqual(data.receipt, receipt(journal, step))
+      assert.deepEqual({ ...submitted, requestId: data.requestId }, data)
+    }
+  })
+}
+
+test('full evidence is validated, including events after a selected prefix', async () => {
+  const stale = replay('refund')
+  stale.events.at(-1).failure.recovery.settledAmount = '1'
+  const { data } = await api('/v1/inspect?step=2', post(JSON.stringify(stale)), 422)
+  assert.equal(data.error.code, 'INVALID_JOURNAL')
+  const partial = disconnect(createJournal('retry'))
+  const ordered = Object.fromEntries(Object.entries(partial).reverse())
+  const result = (await api('/v1/inspect', post(JSON.stringify(ordered)))).data
+  assert.equal(result.sha256, sha256(partial))
+  assert.equal(result.decision.action, 'reconnect')
+  assert.equal(result.receipt, null)
+})
+
+test('qubi seals a valid reconstructed journal using fresh keys and reports no secrets', async () => {
+  const journal = replay('refund')
+  const body = post(JSON.stringify(journal, null, 2))
+  const first = (await api('/v1/qubi', body)).data
+  assert.equal(first.qubiVersion, '0.1.2')
+  assert.equal(first.verified, true)
+  assert.equal(first.tamperRejected, true)
+  assert.equal(first.sha256, sha256(journal))
+  assert.equal(first.plaintextBytes, Buffer.byteLength(JSON.stringify(journal)))
+  assert.ok(first.sealedBytes > first.plaintextBytes)
+  assert.match(first.acceptedDigest, /^[a-f0-9]{96}$/)
+  assert.deepEqual(Object.keys(first).sort(), [
+    'acceptedDigest', 'mode', 'plaintextBytes', 'qubiVersion', 'requestId', 'sealedBytes', 'sha256', 'tamperRejected', 'verified',
+  ])
+  const second = (await api('/v1/qubi', body)).data
+  assert.equal(second.sha256, first.sha256)
+  assert.notEqual(second.acceptedDigest, first.acceptedDigest)
+})
+
+test('only valid qubi requests consume the per-instance audit budget', async t => {
+  const limited = await listen(createApp(5000, 1))
+  t.after(limited.close)
+  const journal = createJournal('million')
+  const body = post(JSON.stringify(journal))
+  const forged = post(JSON.stringify({ ...journal, quoteId: 'wrong' }))
+  await api('/v1/qubi', forged, 422, limited.origin)
+  await api('/v1/qubi', body, 200, limited.origin)
+  const { data, headers } = await api('/v1/qubi', body, 429, limited.origin)
+  assert.equal(data.error.code, 'RATE_LIMITED')
+  assert.ok(Number(headers.get('retry-after')) > 0 && Number(headers.get('retry-after')) <= 60)
+  await api('/v1/inspect', body, 200, limited.origin)
+})
+
+test('wrong methods, malformed identifiers and unexpected query fields give stable errors', async () => {
+  for (const [url, method, status, code] of [
+    ['/unknown', 'GET', 404, 'NOT_FOUND'],
+    ['/health', 'PUT', 405, 'METHOD_NOT_ALLOWED'],
+    ['/v1/inspect', 'GET', 405, 'METHOD_NOT_ALLOWED'],
+    ['/v1/qubi', 'GET', 405, 'METHOD_NOT_ALLOWED'],
+    ['/v1/replay/prototype', 'GET', 404, 'SCENARIO_NOT_FOUND'],
+    ['/v1/replay/%zz', 'GET', 400, 'INVALID_REQUEST'],
+    ['/v1/qubi?step=1', 'POST', 400, 'INVALID_QUERY'],
+    ['/v1/replay/million?url=https://example.org', 'GET', 400, 'INVALID_QUERY'],
+  ]) {
+    const { data } = await api(url, { method }, status)
+    assert.equal(data.error.code, code)
+  }
+  for (const value of ['0', '-1', '1.1', '3e0', '9', '2&step=3', '01', '']) {
+    const { data } = await api('/v1/replay/million?step=' + value, {}, 400)
+    assert.equal(data.error.code, 'INVALID_STEP')
+  }
+})
+
+test('JSON validation and limits apply to both POST routes without reflecting the input', async () => {
+  for (const route of ['/v1/inspect', '/v1/qubi']) {
+    for (const [params, status, code] of [
+      [post(''), 400, 'INVALID_JSON'],
+      [post('secret-example'), 400, 'INVALID_JSON'],
+      [post(Buffer.from([255, 254])), 400, 'INVALID_JSON'],
+      [post('{}'), 422, 'INVALID_JOURNAL'],
+      [post('null'), 422, 'INVALID_JOURNAL'],
+      [post('{"version":1,"scenario":"secret-example"}'), 422, 'INVALID_JOURNAL'],
+      [post('x'.repeat(65_537)), 413, 'PAYLOAD_TOO_LARGE'],
+      [post('{}', { 'content-type': 'text/plain' }), 415, 'UNSUPPORTED_MEDIA_TYPE'],
+      [post('{}', { 'content-encoding': 'gzip' }), 415, 'UNSUPPORTED_MEDIA_TYPE'],
+    ]) {
+      const { data } = await api(route, params, status)
+      assert.equal(data.error.code, code)
+      assert.doesNotMatch(JSON.stringify(data), /secret-example/)
+    }
+  }
+})
+
+test('an unfinished request body times out with a structured response', { timeout: 3000 }, async t => {
+  const slow = await listen(createApp(30))
+  t.after(slow.close)
+  const req = request(slow.origin + '/v1/inspect', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '100' },
+  })
+  t.after(() => req.destroy())
+  req.write('{')
+  const [response] = await once(req, 'response')
+  let body = ''
+  for await (const chunk of response) body += chunk.toString()
+  assert.equal(response.statusCode, 408)
+  assert.equal(JSON.parse(body).error.code, 'REQUEST_TIMEOUT')
+})

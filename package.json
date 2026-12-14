@@ -1,0 +1,27 @@
+{
+  "name": "007x-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "HTTP API for replaying synthetic 007X transfer journals through the Rust recovery engine",
+  "engines": {
+    "node": "26.x"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/local.js",
+    "dev": "npm run build && node --watch dist/local.js",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@qubi-protocol/007x": "file:vendor/sdk.tgz",
+    "@qubi-protocol/007x-core": "file:vendor/core.tgz",
+    "@qubi-protocol/sdk": "0.1.2",
+    "express": "5.3.0"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}

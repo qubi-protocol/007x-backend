@@ -1,0 +1,173 @@
+import { createHash, randomUUID } from 'node:crypto'
+import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
+import {
+  createJournal, inspect, receipt, replay, restore, scenarios, type Journal,
+} from '@qubi-protocol/007x'
+import { documentation } from './index-page.js'
+import { openapi } from './openapi.js'
+import { verifyWithQubi } from './qubi.js'
+
+const limit = 65_536
+const mode = 'simulation'
+
+class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) {
+    super(message)
+  }
+}
+
+function fail(res: Response, issue: ApiError) {
+  res.status(issue.status).json({
+    requestId: res.locals.requestId,
+    error: { code: issue.code, message: issue.message },
+  })
+}
+
+function parseJournal(body: unknown): Journal {
+  if (!Buffer.isBuffer(body) || body.length === 0) {
+    throw new ApiError(400, 'INVALID_JSON', 'Send the journal as a JSON object.')
+  }
+  let json: string
+  try {
+    json = new TextDecoder('utf-8', { fatal: true }).decode(body)
+  } catch {
+    throw new ApiError(400, 'INVALID_JSON', 'Use UTF-8 JSON.')
+  }
+  try {
+    // The SDK reconstructs the canonical fixture, validates each event and runs Rust.
+    return restore(json)
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new ApiError(400, 'INVALID_JSON', 'Check the JSON syntax.')
+    throw new ApiError(422, 'INVALID_JOURNAL', 'Expected a 007X simulation journal with matching identifiers, amounts and event order.')
+  }
+}
+
+function digest(journal: Journal) {
+  return createHash('sha256').update(JSON.stringify(journal)).digest('hex')
+}
+
+function report(req: Request, res: Response, full: Journal) {
+  const { step } = req.query
+  const count = step === undefined ? full.events.length
+    : typeof step === 'string' && /^[1-9]\d{0,3}$/.test(step) ? Number(step) : 0
+  if (!count || count > full.events.length) {
+    throw new ApiError(400, 'INVALID_STEP', 'Use a single whole step from 1 to ' + full.events.length + '.')
+  }
+  // Truncate before deriving every public field. Never leak a later outcome at an earlier step.
+  const journal = { ...full, events: full.events.slice(0, count) }
+  const decision = inspect(journal)
+  const submissions = journal.events.filter(event => event.kind === 'submitted').length
+  if (submissions !== 1 || decision.submissions !== submissions) {
+    throw new Error('Submission count mismatch')
+  }
+  res.json({
+    requestId: res.locals.requestId, mode, scenario: journal.scenario,
+    eventCount: count, submissions, decision, sha256: digest(journal), receipt: receipt(journal), journal,
+  })
+}
+
+const handleError: ErrorRequestHandler = (error, req, res, next) => {
+  if (res.writableEnded || req.destroyed && !req.complete) return
+  if (res.headersSent) return next(error)
+  if (error instanceof ApiError) return fail(res, error)
+  if (error?.type === 'entity.too.large') {
+    return fail(res, new ApiError(413, 'PAYLOAD_TOO_LARGE', 'Limit the journal to 64 KiB.'))
+  }
+  if (error?.type === 'encoding.unsupported') {
+    return fail(res, new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Send uncompressed UTF-8 JSON.'))
+  }
+  if (error instanceof URIError || error?.status === 400) {
+    return fail(res, new ApiError(400, 'INVALID_REQUEST', 'Check the request encoding and body length.'))
+  }
+  // Never log client payloads or send stack traces in responses.
+  console.error(JSON.stringify({ event: 'engine_error', requestId: res.locals.requestId }))
+  fail(res, new ApiError(500, 'INTERNAL_ERROR', 'The replay engine could not complete the request.'))
+}
+
+export function createApp(bodyTimeoutMs = 5_000, maxSealsPerMinute = 60) {
+  const app = express()
+  // Bounded queue of timestamps only. This is local to each running instance.
+  const recentSeals: number[] = []
+  app.disable('x-powered-by')
+  app.disable('etag')
+  app.enable('case sensitive routing')
+  app.set('query parser', 'simple')
+  app.use((req, res, next) => {
+    res.locals.requestId = randomUUID()
+    res.set({
+      'X-Request-ID': res.locals.requestId,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'X-Request-ID, Retry-After',
+      'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Max-Age': '600',
+    })
+    if (req.method === 'OPTIONS') return res.status(204).end()
+    const permitsStep = req.path.startsWith('/v1/replay/') || /^\/v1\/inspect\/?$/.test(req.path)
+    if (Object.keys(req.query).some(key => key !== 'step' || !permitsStep)) {
+      throw new ApiError(400, 'INVALID_QUERY', 'Unexpected query parameter. See /openapi.json.')
+    }
+    next()
+  })
+
+  app.get('/', (_req, res) => res.type('html').send(documentation))
+  app.get('/openapi.json', (_req, res) => res.json(openapi))
+  app.get('/health', (_req, res) => {
+    const smoke = inspect(createJournal('million'))
+    if (smoke.state !== 'submitted' || smoke.submissions !== 1) throw new Error('Engine check failed')
+    res.json({
+      requestId: res.locals.requestId, status: 'ok', service: '007x-backend',
+      version: openapi.info.version, mode, engine: 'rust-wasm',
+    })
+  })
+  app.get('/v1/scenarios', (_req, res) => res.json({ requestId: res.locals.requestId, mode, scenarios }))
+  app.get('/v1/replay/:id', (req, res) => {
+    const scenario = scenarios.find(item => item.id === req.params.id)
+    if (!scenario) throw new ApiError(404, 'SCENARIO_NOT_FOUND', 'Choose an ID from /v1/scenarios.')
+    report(req, res, replay(scenario.id))
+  })
+  app.post(['/v1/inspect', '/v1/qubi'],
+    (req, res, next) => {
+      if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(req.get('content-type') ?? '')) {
+        throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Use Content-Type application/json and UTF-8.')
+      }
+      const timer = setTimeout(() => {
+        if (res.headersSent) return
+        res.set('Connection', 'close')
+        fail(res, new ApiError(408, 'REQUEST_TIMEOUT', 'The journal did not arrive in time.'))
+      }, bodyTimeoutMs)
+      timer.unref()
+      res.once('close', () => clearTimeout(timer))
+      res.once('finish', () => clearTimeout(timer))
+      next()
+    },
+    express.raw({ type: 'application/json', limit, inflate: false }),
+    (req, res) => {
+      if (res.headersSent) return
+      const journal = parseJournal(req.body)
+      if (/^\/v1\/inspect\/?$/.test(req.path)) return report(req, res, journal)
+      const now = performance.now()
+      while (recentSeals.length && recentSeals[0]! <= now - 60_000) recentSeals.shift()
+      if (recentSeals.length >= maxSealsPerMinute) {
+        res.set('Retry-After', String(Math.ceil((recentSeals[0]! + 60_000 - now) / 1_000)))
+        throw new ApiError(429, 'RATE_LIMITED', 'Pause audit requests until Retry-After has elapsed.')
+      }
+      recentSeals.push(now)
+      res.json({ requestId: res.locals.requestId, mode, sha256: digest(journal), ...verifyWithQubi(journal) })
+    },
+  )
+
+  app.all(['/', '/openapi.json', '/health', '/v1/scenarios', '/v1/replay/:id', '/v1/inspect', '/v1/qubi'], (req, res) => {
+    res.set('Allow', /^\/v1\/(inspect|qubi)\/?$/.test(req.path) ? 'POST, OPTIONS' : 'GET, HEAD, OPTIONS')
+    throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Check the HTTP method in /openapi.json.')
+  })
+  app.use((_req, res) => fail(res, new ApiError(404, 'NOT_FOUND', 'See / for available routes.')))
+  app.use(handleError)
+  return app
+}
+
+export default createApp()
