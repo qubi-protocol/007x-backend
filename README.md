@@ -1,5 +1,7 @@
 # 007X · Recovery API
 
+[<img src="https://github.com/qubi-protocol.png?size=48" alt="" width="22" height="22" align="absmiddle"> **qubi-protocol**](https://github.com/qubi-protocol) · [Protocol & SDK](https://github.com/qubi-protocol/007x) · **Express API** · [Simulator](https://github.com/qubi-protocol/007x-frontend)
+
 [![Verify 007x-backend](https://github.com/qubi-protocol/007x-backend/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/qubi-protocol/007x-backend/actions/workflows/verify.yml)
 
 **The connection dropped. Did the money arrive?** 007X reconstructs a simulated transfer from the events a wallet recorded. This API lets you check the browser’s answer, inspect any point in the timeline and test whether an encrypted copy of the record survived delivery.
