@@ -36,8 +36,13 @@ footer{border-top:1px solid #373646;margin-top:42px;padding-top:16px;color:#a3a2
 <pre><code>curl -fsS "$API/v1/replay/million" | jq '.journal' |
   curl -fsS "$API/v1/inspect" \\
     -H 'Content-Type: application/json' --data-binary @-</code></pre>
-<h2>Verify delivery with qubi</h2>
-<p>Post the same synthetic journal to <code>/v1/qubi</code>. A single server process generates fresh keys, seals the validated record, audits and opens it, then checks that a one-byte change is rejected. The response contains a summary of this local check. No keys or ciphertext leave the server.</p>
+<h2>Post-quantum journal check</h2>
+<p>Send the same journal to <code>/v1/qubi</code> or <a href="https://007x-frontend.vercel.app/#qubi">run the audit in your browser</a>. The qubi research SDK uses <a href="https://csrc.nist.gov/pubs/fips/204/final">ML-DSA-65</a> to sign the inventory and <a href="https://csrc.nist.gov/pubs/fips/203/final">ML-KEM-768</a> to establish a secret for the recipient.</p>
+<p>One server process generates fresh keys, seals the journal, checks the recovered bytes and rejects a one-byte change. The response reports the key types and results. Keys and ciphertext stay on the server. This test covers journal delivery only. It provides no proof about a wallet, bridge or chain.</p>
+<pre><code>curl -fsS "$API/v1/replay/million" | jq '.journal' |
+  curl -fsS "$API/v1/qubi" \\
+    -H 'Content-Type: application/json' --data-binary @- |
+  jq '{algorithms, verified, tamperRejected, plaintextBytes, sealedBytes}'</code></pre>
 <p>Use synthetic data only. Requests are limited to 64 KiB. The application keeps no journal history.</p>
-<footer><a href="/openapi.json">OpenAPI 3.1</a><a href="/health">Engine health</a><span>007X / Simulation</span></footer>
+<footer><a href="/openapi.json">OpenAPI 3.1</a><a href="/health">Engine health</a><a href="https://github.com/qubi-protocol/007x-backend">Source</a><span>007X / Simulation</span></footer>
 </main></body></html>`

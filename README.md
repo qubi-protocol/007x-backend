@@ -1,71 +1,169 @@
-# 007X Recovery API
+# 007X · Recovery API
 
-A dropped connection leaves a question for a wallet developer. Did the transfer settle while the client was offline? This Express service replays synthetic transfer journals using the same Rust engine as the [007X browser app](https://github.com/qubi-protocol/007x-frontend). It can also use qubi to seal a journal, verify that it opens byte-for-byte and reject an altered delivery.
+[![Verify 007x-backend](https://github.com/qubi-protocol/007x-backend/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/qubi-protocol/007x-backend/actions/workflows/verify.yml)
 
-All routes operate on simulation fixtures. No wallet, private key, chain connection, 0x API key or database is needed. The service never initiates a transfer.
+**The connection dropped. Did the money arrive?** 007X reconstructs a simulated transfer from the events a wallet recorded. This API lets you check the browser’s answer, inspect any point in the timeline and test whether an encrypted copy of the record survived delivery.
 
-[Live API](https://007x-backend.vercel.app/) · [OpenAPI](https://007x-backend.vercel.app/openapi.json) · [Incident drill and loopback measurements](docs/incident.md)
+**[Launch the interactive demo](https://007x-frontend.vercel.app/)** · [Try qubi](https://007x-frontend.vercel.app/#qubi) · [Open the API](https://007x-backend.vercel.app/) · [OpenAPI 3.1](https://007x-backend.vercel.app/openapi.json) · [Incident walkthrough](docs/incident.md)
 
-## Run locally
+## Try it without code
 
-Use Node.js 26.x with npm.
+1. Open **The Missing Million** in the demo. Start the mission and choose **Kill connection** while the transfer is moving.
+2. Reload and choose **Reconnect**. Watch for the receipt on Arbitrum. The original submission count should stay at one.
+3. At the finish, the browser asks this API to replay the same journal, a file containing the event history. Expand the result to see the matching fingerprint. Choose **Run qubi audit** to check that an encrypted copy opens and a changed copy fails.
+
+No wallet, credentials, API tokens or real funds are required. Every transfer is simulated. The service cannot sign or broadcast a transaction.
+
+| Explore a sample directly | What the evidence shows |
+| --- | --- |
+| [Connection lost](https://007x-backend.vercel.app/v1/replay/million?step=3) → [Delivery confirmed](https://007x-backend.vercel.app/v1/replay/million) | The same transfer continues after an interruption. |
+| [Refund on Base](https://007x-backend.vercel.app/v1/replay/refund) | WETH was exchanged before bridging, so the refund is in USDC. |
+| [Destination retry](https://007x-backend.vercel.app/v1/replay/retry?step=7) → [Final receipt](https://007x-backend.vercel.app/v1/replay/retry) | Delivery is still pending at event 7. No second signature is needed. |
+
+## Engineering guide
+
+The [browser](https://github.com/qubi-protocol/007x-frontend) and this Express service run the same [Rust interpreter and TypeScript SDK](https://github.com/qubi-protocol/007x). The engine runs as WebAssembly. Comparing results checks whether both clients interpret the same history consistently. Neither client verifies live chain settlement.
+
+### Run locally
+
+From the backend checkout, use Node.js 26.x and npm. Tests build the service and use temporary loopback servers.
 
 ```sh
 npm ci
 npm test
-npm start
+PORT=4100 npm start
 ```
 
-Open [the API index](http://127.0.0.1:4100/) for examples or [the OpenAPI 3.1 document](http://127.0.0.1:4100/openapi.json) for the contract. Set `PORT` to override 4100. For a compile without running tests, use `npm run build`.
-
-## Watch the outcome change
+In a second terminal, use curl and jq to compare a pending retry with its final outcome. Both POST routes accept the raw journal object from the browser export.
 
 ```sh
 API=http://127.0.0.1:4100
-curl -fsS "$API/v1/replay/million?step=3"
-curl -fsS "$API/v1/replay/million"
+curl -fsS "$API/health" | jq '{status, engine, mode}'
+curl -fsS "$API/v1/replay/retry?step=7" | jq '{decision, submissions, receipt}'
+journal=$(curl -fsS "$API/v1/replay/retry" | jq -c '.journal')
+curl -fsS "$API/v1/inspect" -H 'Content-Type: application/json' --data-binary "$journal" |
+  jq '{requestId, decision, submissions, receipt, sha256}'
+curl -fsS "$API/v1/qubi" -H 'Content-Type: application/json' --data-binary "$journal" |
+  jq '{algorithms, verified, tamperRejected, sha256, acceptedDigest}'
 ```
 
-At step three the connection is down, tracking is paused and the receipt is null. At completion the bridge reports delivery on Arbitrum. Both reports count one original submission. Try `refund` to see WETH exchanged before bridging and refunded in USDC on Base. Try `retry?step=7` for a pending destination retry.
+Expect one submission, a null receipt at step 7 and 250,000 simulated USDC on Arbitrum at completion. The two POST responses should agree on `sha256`.
 
-| Method | Path | Response |
-| --- | --- | --- |
-| GET | `/` | HTML guide and links to example requests |
-| GET | `/openapi.json` | JSON schemas and error contracts |
-| GET | `/health` | One-event Rust engine readiness check |
-| GET | `/v1/scenarios` | Scenario IDs, routes and display amounts |
-| GET | `/v1/replay/:id` | Built-in journal and its evaluated decision |
-| POST | `/v1/inspect` | Validated journal, decision, SHA-256 digest and optional receipt |
-| POST | `/v1/qubi` | Local qubi audit, encrypted size, journal digest, accepted batch digest and tamper check |
+### Follow a request through the service
 
-Replay and inspection accept a single optional `step` query parameter, counting events from one. Inspection validates the entire input and then derives all public evidence from the selected prefix. No future receipt appears in a partial report. The SHA-256 input is the compact serialization of that reconstructed journal, matching the [007X CLI](https://github.com/qubi-protocol/007x/blob/main/docs/tools.md).
+Follow `GET` to replay a built-in scenario or `POST` to validate a submitted journal. Both paths feed the same interpreter. The qubi audit always uses the entire validated journal. Dotted arrows mark early exits. The final logging step applies to every completed response.
 
-## Inspect and seal the same evidence
+```mermaid
+flowchart TB
+    subgraph ENTRY["01 · Express 5 on Node.js 26"]
+        direction TB
+        BROWSER["Browser simulator"] --> ID["Assign X-Request-ID<br/>Start request timer"]
+        CLIENT["HTTP client"] --> ID
+        ID --> HEADERS["Public CORS · no-store<br/>Register response log"]
+        HEADERS -.-> PREFLIGHT["OPTIONS · 204"]
+        HEADERS --> ROUTER{"Query, method<br/>and route"}
+        ROUTER -.-> REJECT["400 · Invalid query<br/>404 · Unknown path<br/>405 · Wrong method"]
+    end
 
-Send the standalone SDK journal from a browser export. To create a sample with curl and jq, extract only the `journal` field.
+    subgraph READ["02 · Built-in data"]
+        direction TB
+        INFO["GET / · GET /openapi.json<br/>GET /v1/scenarios<br/>GET /health"]
+        INFO --> INDEX["Guide, schema, mission list<br/>or Rust engine readiness"]
+        GET["GET /v1/replay/:id"] --> PICK{"Known mission?"}
+        PICK -.->|No| MISSING["404 · Unknown scenario"]
+        PICK -->|Yes| FIXTURE["SDK replay<br/>Build the eight-event history"]
+    end
 
-```sh
-curl -fsS "$API/v1/replay/refund" | jq '.journal' > journal.json
-curl -fsS "$API/v1/inspect" -H 'Content-Type: application/json' --data-binary @journal.json
-curl -fsS "$API/v1/qubi" -H 'Content-Type: application/json' --data-binary @journal.json
+    subgraph INPUT["03 · Submitted evidence"]
+        direction TB
+        POST["POST /v1/inspect<br/>POST /v1/qubi"]
+        POST --> BODY["Uncompressed JSON<br/>64 KiB · five seconds"]
+        BODY -.-> LIMIT["408 · Body timeout<br/>413 · Too large<br/>415 · Unsupported format"]
+        BODY --> JSONDATA["Decode UTF-8<br/>Parse JSON"]
+        JSONDATA -.-> MALFORMED["400 · Malformed body"]
+        JSONDATA --> RESTORE["SDK restore<br/>Match IDs, amounts and events"]
+        RESTORE --> VALIDATE["Rust via WebAssembly<br/>Check the full event sequence"]
+        RESTORE -.-> INVALID["422 · Invalid journal"]
+        VALIDATE -.-> INVALID
+    end
+
+    ENTRY -->|GET| READ
+    ENTRY -->|POST| INPUT
+
+    subgraph ENGINE["04 · Evaluate one transfer"]
+        direction TB
+        CURSOR["Select step 1 through N<br/>Default to the complete history"]
+        CURSOR -.-> STEPERR["400 · Invalid step"]
+        CURSOR --> PREFIX["Slice events before<br/>deriving public fields"]
+        PREFIX --> RUST["Rust interpreter<br/>State, action and reason"]
+        RUST --> COUNT["Count origin submissions<br/>Require exactly one"]
+        COUNT --> RECEIPT["SDK derives receipt<br/>or null while pending"]
+        RECEIPT --> REPORT["200 · Replay report<br/>Journal, decision and SHA-256"]
+    end
+
+    subgraph AUDIT["05 · qubi audit in one server process"]
+        direction TB
+        BUDGET["60 audits per rolling minute<br/>Shared per instance"]
+        BUDGET -.-> BUSY["429 · Retry-After"]
+        BUDGET --> KEYS["Fresh ephemeral keys<br/>ML-DSA-65 · ML-KEM-768"]
+        KEYS --> SEAL["Sign approval, seal journal<br/>and pin batch digest"]
+        SEAL --> OPEN["Audit one item and recipient<br/>Recover the approved bytes"]
+        OPEN --> ALTER["Change one ciphertext byte<br/>Require rejection"]
+        ALTER --> SUMMARY["200 · Audit summary<br/>Algorithms, sizes and digests"]
+    end
+
+    READ -->|Replay| ENGINE
+    INPUT -->|Inspect| ENGINE
+    INPUT -->|Audit| AUDIT
+
+    subgraph TRACE["06 · Response and observability"]
+        direction TB
+        FAILURE["Unexpected failure<br/>Log engine_error · return 500"]
+        FINISH["Response finished<br/>Record operation, ID, status and time"]
+        FINISH --> LOG["Structured log without payloads or keys<br/>Replay adds mission, step count and state"]
+        FAILURE --> FINISH
+    end
+
+    ENGINE --> TRACE
+    AUDIT --> TRACE
+
+    classDef layer fill:#f1f4fb,stroke:#93a4c3,color:#172544
+    class ENTRY,READ,INPUT,ENGINE,AUDIT,TRACE layer
+    classDef endpoint fill:#24233e,stroke:#9b97d3,color:#f8f6ff
+    classDef success fill:#103d3c,stroke:#50c9b0,color:#e0fff7
+    classDef fault fill:#482939,stroke:#dc849b,color:#fff3f7
+    class INFO,GET,POST,RUST,VALIDATE,KEYS endpoint
+    class INDEX,REPORT,SUMMARY,LOG success
+    class REJECT,MISSING,LIMIT,MALFORMED,INVALID,STEPERR,BUSY,FAILURE fault
 ```
 
-The two responses should agree on `sha256`. The research-alpha [qubi SDK 0.1.2](https://www.npmjs.com/package/@qubi-protocol/sdk/v/0.1.2) generates a fresh ML-DSA-65 authority key and ML-KEM-768 recipient key for each request. The authority approves the validated journal. The service seals the reconstructed compact JSON, audits coverage with the recipient witness key and reopens the accepted delivery. It also changes one byte of ciphertext and checks that the original acceptance rejects it.
+`GET /v1/scenarios` lists fixtures. `GET /v1/replay/:id` and `POST /v1/inspect` accept one optional `step`, counting from 1. Inspection validates every supplied event before selecting the prefix. The response derives its receipt and hash only from the selected events. Compare SHA-256 values for the same reconstructed journal and step.
 
-The `acceptedDigest` varies with every seal. `verified` and `tamperRejected` summarize checks performed within this server process. This is a local audit using ephemeral keys. It produces no public zero-knowledge proof and makes no claim about real settlement. The service receives plaintext synthetic data. It returns no keys, inventory, ciphertext or user-supplied plaintext on this route.
+The [Express handler](src/index.ts) returns errors as `{ requestId, error: { code, message } }`. Unknown routes or scenarios return 404, unsupported methods return 405 and unexpected failures return 500. Match `X-Request-ID` to the structured request log for status and elapsed time. See the [schema](src/openapi.ts), [HTTP tests](test/http.test.mjs) and [local replay measurements](docs/incident.md#check-local-response-time).
 
-## Operational boundaries
+### What the qubi audit verifies
 
-- Send uncompressed UTF-8 `application/json` up to 64 KiB. The application allows five seconds for the request body. A platform may impose its own limits.
-- The qubi route admits 60 validated requests per rolling minute per running instance, across all clients. The in-memory budget is shared only within that instance and resets on cold starts. Respect the `Retry-After` response header.
-- The application keeps no journal history. It stores only recent audit timestamps in memory. Never send secrets or real financial data.
-- CORS allows public, credential-free requests. All responses include `X-Request-ID` and disable caching. Errors use `{ requestId, error: { code, message } }`.
-- Expect 400 for malformed requests, 404 for unknown scenarios, 405 for unsupported methods, 408 for slow bodies, 413 for oversized bodies, 415 for unsupported media, 422 for inconsistent evidence and 429 for audit rate limits. Unexpected errors return 500 with a request ID.
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as Express
+    participant Q as qubi SDK in the same process
+    C->>A: POST /v1/qubi with plaintext simulation journal
+    A->>Q: Canonical journal bytes
+    Q->>Q: Generate ephemeral owner and recipient keys
+    Q->>Q: Sign approval, seal one item and pin batch digest
+    Q->>Q: Audit coverage and open with recipient key
+    Q-->>A: Recovered bytes
+    A->>A: Require exact equality with original bytes
+    A->>Q: Change one ciphertext byte and keep original digest
+    Q-->>A: Reject modified delivery
+    A-->>C: Verification summary, algorithms, sizes and digests
+```
 
-## Architecture and deployment
+The [audit adapter](src/qubi.ts) uses the research-alpha [qubi SDK 0.1.2](https://www.npmjs.com/package/@qubi-protocol/sdk/v/0.1.2). It reports the generated key types in `algorithms.signature` (**ML-DSA-65**) and `algorithms.encapsulation` (**ML-KEM-768**). Fresh keys and sealing randomness change `acceptedDigest` across requests. The plaintext journal’s SHA-256 stays stable.
 
-[The Express entry point](src/index.ts) exports the application for [Vercel's Express runtime](https://vercel.com/docs/frameworks/backend/express). Use this repository's root directory and [Node 26.x](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions). The local listener is in [src/local.ts](src/local.ts). No output directory override, environment secrets or routing configuration are required.
+**Scope.** This post-quantum experiment covers journal delivery within one server process. It provides no public proof, blockchain signature protection or settlement guarantee. Send synthetic data only. The application keeps no journal history and returns no keys or ciphertext. Each running instance shares 60 audit slots per rolling minute across clients. Honor `Retry-After` when the budget is exhausted.
 
-The [protocol repository](https://github.com/qubi-protocol/007x) supplies two paired npm archives in `vendor/`. The core contains the Rust interpreter compiled to WebAssembly. The TypeScript SDK owns scenario generation, validation and receipt derivation. Both archives are covered by lockfile integrity checks. Update both together and refresh the lockfile before running the HTTP tests.
+### Maintain the service
 
-The tests use temporary loopback servers. They compare every scenario prefix to the SDK, check CORS and failure responses, submit altered evidence, exercise the real qubi SDK and verify timeout and rate-limit behavior.
+Use [src/index.ts](src/index.ts) as the Express entry point and [src/local.ts](src/local.ts) for local development. The [protocol repository](https://github.com/qubi-protocol/007x) supplies the paired core and SDK archives in `vendor/`. Update both together, refresh the lockfile and rerun `npm test`.

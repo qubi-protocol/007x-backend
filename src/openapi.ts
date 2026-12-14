@@ -124,6 +124,7 @@ export const openapi = {
       Receipt: object({ chain: text, chainId: integer, token: text, amount: decimal, txHash }),
       Audit: object({
         ...context, qubiVersion: text, sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+        algorithms: object({ signature: { const: 'ML-DSA-65' }, encapsulation: { const: 'ML-KEM-768' } }),
         verified: { const: true }, tamperRejected: { const: true }, plaintextBytes: integer,
         sealedBytes: integer, acceptedDigest: { type: 'string', pattern: '^[0-9a-f]{96}$' },
       }),

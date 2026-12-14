@@ -8,6 +8,13 @@ import type { Journal } from '@qubi-protocol/007x'
 export function verifyWithQubi(journal: Journal) {
   const owner = keygen('authority')
   const recipient = keygen('recipient')
+  const algorithms = {
+    signature: String(owner.publicKey.asymmetricKeyType).toUpperCase(),
+    encapsulation: String(recipient.publicKey.asymmetricKeyType).toUpperCase(),
+  }
+  if (algorithms.signature !== 'ML-DSA-65' || algorithms.encapsulation !== 'ML-KEM-768') {
+    throw new Error('Unexpected qubi key types')
+  }
   const scope = { id: '007x-simulation', epoch: 1 }
   const itemId = '007x-journal.json'
   const plaintext = Buffer.from(JSON.stringify(journal))
@@ -44,7 +51,7 @@ export function verifyWithQubi(journal: Journal) {
   }
   if (!tamperRejected) throw new Error('Modified batch was accepted')
   return {
-    qubiVersion: version, verified: true, tamperRejected,
+    qubiVersion: version, algorithms, verified: true, tamperRejected,
     plaintextBytes: plaintext.length, sealedBytes: delivery.length,
     acceptedDigest: expectedDigest.toString('hex'),
   }

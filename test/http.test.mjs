@@ -113,6 +113,7 @@ test('qubi seals a valid reconstructed journal using fresh keys and reports no s
   const body = post(JSON.stringify(journal, null, 2))
   const first = (await api('/v1/qubi', body)).data
   assert.equal(first.qubiVersion, '0.1.2')
+  assert.deepEqual(first.algorithms, { signature: 'ML-DSA-65', encapsulation: 'ML-KEM-768' })
   assert.equal(first.verified, true)
   assert.equal(first.tamperRejected, true)
   assert.equal(first.sha256, sha256(journal))
@@ -120,7 +121,7 @@ test('qubi seals a valid reconstructed journal using fresh keys and reports no s
   assert.ok(first.sealedBytes > first.plaintextBytes)
   assert.match(first.acceptedDigest, /^[a-f0-9]{96}$/)
   assert.deepEqual(Object.keys(first).sort(), [
-    'acceptedDigest', 'mode', 'plaintextBytes', 'qubiVersion', 'requestId', 'sealedBytes', 'sha256', 'tamperRejected', 'verified',
+    'acceptedDigest', 'algorithms', 'mode', 'plaintextBytes', 'qubiVersion', 'requestId', 'sealedBytes', 'sha256', 'tamperRejected', 'verified',
   ])
   const second = (await api('/v1/qubi', body)).data
   assert.equal(second.sha256, first.sha256)
